@@ -1,5 +1,7 @@
 # MX Superfly - XBE Recomp
 
+<a href="https://recomplauncher.com"><picture><source media="(prefers-color-scheme: dark)" srcset="https://recomplauncher.com/assets/press/launcher/badge-light.svg"><img alt="Get it on RecompLauncher" src="https://recomplauncher.com/assets/press/launcher/badge-dark.svg" height="48"></picture></a>
+
 An unofficial native PC port of the original Xbox version of MX Superfly (USA), made by static recompilation with [Xbox XBE Recomp](https://github.com/TGP482/XboxXBE-Recomp).
 
 > [!NOTE]
@@ -37,6 +39,16 @@ Keyboard: W A S D is the left stick, the arrows the D-pad, Space A (throttle, se
 - Run `MXSuperfly.exe`. The first start compiles the game's code for your PC, this only happens once (about 20 seconds on the PC it was made on). Choose Start when it is ready.
 - **Quit Game**, the last entry of the main menu, closes the game after asking. From a race, first go back to the main menu with Quit in the pause menu.
 - Recomp settings can be adjusted in the game under Options, Recomp Options: up and down pick a setting, left and right change it, at once. The Settings overlay on F10 has the same settings and a few more, and also opens during a race.
+
+### RecompLauncher
+
+`recomplauncher.json`, at the top of the release zip, lets [RecompLauncher](https://recomplauncher.com) set the game up: pick your disc image or game folder, and the launcher builds the game's code from it, starts the game and shows its settings on the game's page. For that the exe takes:
+
+- `--game <path>` (or `--game=<path>`): your copy, a disc image (.iso) or the folder with `default.xbe`, in place of the `assets` folder.
+- `--prepare`: builds the game's code without a window, prints `progress <0-1> <text>` lines and exits with 0 when it is built or already was.
+- `RECOMPLAUNCHER_DATA` in the environment: the folder for everything the game writes (`settings.toml`, `hdd` with the saves, `logs`, `CrashDumps`, `textures`, `cache`) instead of the folder of the exe.
+
+Without them nothing changes.
 
 ## Features
 
@@ -108,5 +120,7 @@ Run `build.bat`. The first build recompiles the game and takes a while. The exe 
 - `config/game.toml` holds the library addresses. It was completed by hand, so do not write it again with `xbe_symbols`.
 - `src/game/hooks.cpp` holds the replaced game functions: reading back shader constants, the widescreen switch, and the intro skip (called from the `[[hook]]` in `config/game.toml`).
 - `src/game/recomp_menu.cpp` holds the Recomp Options page: it edits the game's menu scripts as they are read and gives the rows their values. It also adds Quit Game to the main menu.
-- `sdk` is Xbox XBE Recomp at commit `d4a5888` with local changes, which `config/sdk-local-changes.patch` also holds as a patch: a process object behind the threads (the game crashed at boot without it), pacing by the game's presentation interval, four stream sound calls, the HDR paper white and peak brightness settings with their slider rows, and hiding the mouse cursor in Fullscreen and Borderless. The rest is debug output.
+- `sdk` is Xbox XBE Recomp at commit `d4a5888` with local changes, which `config/sdk-local-changes.patch` also holds as a patch: a process object behind the threads (the game crashed at boot without it), pacing by the game's presentation interval, four stream sound calls, the HDR paper white and peak brightness settings with their slider rows, hiding the mouse cursor in Fullscreen and Borderless, and what RecompLauncher needs (`--game`, `--prepare`, `RECOMPLAUNCHER_DATA`). The rest is debug output.
+- `recomplauncher.json` describes the settings and paths to RecompLauncher. Change it with them.
+- `release.bat v1.0.0` makes `MXSuperfly-v1.0.0-Windows-x64.zip`.
 - `tools/capture.ps1` runs the game with scripted input and saves frames.
