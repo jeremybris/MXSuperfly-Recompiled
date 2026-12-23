@@ -323,6 +323,24 @@ uint32_t RefreshRate() {
 
 }  // namespace
 
+void SleepUntil(std::chrono::steady_clock::time_point t) {
+    using clock = std::chrono::steady_clock;
+    // Windows 10 1803 and later; Sleep's own steps are 1 ms at best, 16 ms for a window Windows thinks is hidden
+    thread_local HANDLE timer = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
+    constexpr auto kSpin = std::chrono::microseconds(700);  // the timer can be this late
+    for (auto left = t - clock::now(); left > kSpin; left = t - clock::now()) {
+        LARGE_INTEGER due;
+        due.QuadPart = -int64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(left - kSpin).count() / 100) - 1;
+        if (!timer || !SetWaitableTimer(timer, &due, 0, nullptr, nullptr, FALSE)) {
+            if (left < std::chrono::milliseconds(2)) break;
+            Sleep(1);
+        } else {
+            WaitForSingleObject(timer, INFINITE);
+        }
+    }
+    while (clock::now() < t) std::this_thread::yield();
+}
+
 void Pace(uint32_t blanks) {
     using clock = std::chrono::steady_clock;
     static clock::time_point next = clock::now();
@@ -338,8 +356,7 @@ void Pace(uint32_t blanks) {
     auto period = std::chrono::nanoseconds(1000000000ull / cap);
     next += period;
     if (next < now - period) next = now;
-    while (clock::now() + std::chrono::milliseconds(2) < next) Sleep(1);
-    while (clock::now() < next) std::this_thread::yield();
+    SleepUntil(next);
 }
 
 }  // namespace app

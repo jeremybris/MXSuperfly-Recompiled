@@ -712,6 +712,8 @@ private:
     void BuildPipelineKey(const State& s, const Assembled& a, uint64_t vh, uint64_t ph, PsoKey& k);
     VkPipeline EnsurePipeline(const PsoKey& k, bool wait);
     void PostPipeline(const PsoKey& k, uint64_t hash);
+    void QueuePipeline(const PsoKey& k, uint64_t hash);
+    void BuildKnownPipelines();
     void TakeBuiltPipelines();
     VkPipeline CreatePipeline(const PsoKey& k);
     VkShaderModule EnsurePointShader(bool sprite);
@@ -867,6 +869,7 @@ private:
     std::unordered_map<uint64_t, VkPipeline> pipelines_;
     // async shaders: a draw whose pipeline is on the build threads is skipped until it is back
     std::unordered_set<uint64_t> building_;
+    PipelineList pipeline_list_;
     std::mutex built_lock_;
     std::vector<std::pair<uint64_t, VkPipeline>> built_;  // under built_lock_
     std::atomic<bool> built_ready_{false};
@@ -981,6 +984,7 @@ bool VulkanBackend::Init(uint32_t width, uint32_t height) {
     LOGR("vulkan: %ux%u guest, %ux%u window, render scale %.3f", width, height, bb_w_, bb_h_, scale_);
     started_ = true;
     g_started++;
+    BuildKnownPipelines();
     hooks_ = g_render_hooks.get();
     if (hooks_) {
         hooks_->Settings();
@@ -2623,11 +2627,26 @@ VkPipeline VulkanBackend::EnsurePipeline(const PsoKey& k, bool wait) {
     }
     PerfScope perf_compile{g_perf.compile};
     g_perf.psos++;
+    pipeline_list_.Add(k);
     return pipelines_[h] = CreatePipeline(k);
+}
+
+// what past sessions drew with is built while the title starts, so its first draw does not wait
+void VulkanBackend::BuildKnownPipelines() {
+    shaders_.Keep("vulkan_shaders");
+    std::vector<PsoKey> keys = pipeline_list_.Open("vulkan_pipelines");
+    if (!app::Get().async_shaders) return;
+    for (const PsoKey& k : keys)
+        if (shaders_.Ready(k.vs) && shaders_.Ready(k.ps)) QueuePipeline(k, Hash(&k, sizeof(k)));
 }
 
 void VulkanBackend::PostPipeline(const PsoKey& k, uint64_t hash) {
     unfinished_ = true;
+    pipeline_list_.Add(k);
+    QueuePipeline(k, hash);
+}
+
+void VulkanBackend::QueuePipeline(const PsoKey& k, uint64_t hash) {
     if (!building_.insert(hash).second) return;
     PostBuild([this, k, hash] {
         VkPipeline p = CreatePipeline(k);
@@ -3631,6 +3650,7 @@ void VulkanBackend::Present(const Surface& front) {
     ResetFrame();
     ReleaseOldTextures();
     CountFps();
+    if (diag::Frames()) LogFrame(hold);
     if (diag::Perf()) LogPerf();
     ApplySettings();
     if (cache_unsaved_ && std::chrono::steady_clock::now() - cache_t_.load() > kCacheIdle) SavePipelineCache();

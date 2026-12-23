@@ -11,6 +11,12 @@ inline bool Perf() {
     return on;
 }
 
+// XBE_FRAMES: a file that gets one line for each frame shown or held, with where its time went (local change)
+inline const wchar_t* Frames() {
+    static const wchar_t* v = _wgetenv(L"XBE_FRAMES");
+    return v;
+}
+
 // XBE_CAPTURE_DIR: where F3 saves a frame, empty: captures beside the exe
 inline const std::filesystem::path& CaptureDir() {
     static const std::filesystem::path dir = [] {

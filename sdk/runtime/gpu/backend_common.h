@@ -73,7 +73,7 @@ struct Perf {
 extern Perf g_perf;
 struct PerfScope {
     double& acc;
-    bool on = diag::Perf();
+    bool on = diag::Perf() || diag::Frames();
     PerfClock::time_point t = on ? PerfClock::now() : PerfClock::time_point{};
     ~PerfScope() {
         if (on) acc += PerfMs(t);
@@ -238,6 +238,7 @@ constexpr int kRampBlue = 512;
 
 // diagnostics
 bool CaptureOn();  // F3 captures only with diag::CaptureDir set
+void LogFrame(bool held);  // each present, with diag::Frames; before LogPerf
 void LogPerf();    // once a second with diag::Perf
 
 // guest values

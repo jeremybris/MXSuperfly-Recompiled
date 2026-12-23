@@ -786,6 +786,30 @@ DrawnRect ReadDrawnRect(uint32_t src_rects, uint32_t dst_points, uint32_t i) {
 // a guest coordinate read as unsigned, times the host scale
 UINT ScaleUnsigned(int32_t v, float sc) { return UINT(uint32_t(v) * sc); }
 
+void LogFrame(bool held) {
+    static FILE* f = [] {
+        FILE* o = _wfopen(diag::Frames(), L"w");
+        if (o) std::fputs("t,dt,held,title,file,draw,compile,sig,texup,present,swap,sync,copy,newtex,targets,shaders,psos\n", o);
+        return o;
+    }();
+    static PerfClock::time_point start = PerfClock::now(), last = start;
+    static Perf was;
+    if (!f) return;
+    auto now = PerfClock::now();
+    auto ms = [](auto d) { return std::chrono::duration<double, std::milli>(d).count(); };
+    const Perf& p = g_perf;
+    if (p.draws < was.draws) was = Perf{};  // LogPerf started again
+    std::fprintf(f, "%.2f,%.2f,%d,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%llu,%llu,%llu,%llu\n", ms(now - start),
+                 ms(now - last), held, g_perf_title_ns.load() / 1e6, g_perf_file_ns.exchange(0) / 1e6, p.draw - was.draw,
+                 p.compile - was.compile, p.sig - was.sig, p.texup - was.texup, p.present - was.present, p.swap - was.swap,
+                 p.sync - was.sync, p.copy - was.copy, (unsigned long long)(p.newtex - was.newtex),
+                 (unsigned long long)(p.targets - was.targets), (unsigned long long)(p.shaders - was.shaders),
+                 (unsigned long long)(p.psos - was.psos));
+    std::fflush(f);
+    was = p;
+    last = now;
+}
+
 void LogPerf() {
     static PerfClock::time_point perf_start = PerfClock::now();
     static uint64_t perf_frames = 0;

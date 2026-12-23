@@ -118,9 +118,9 @@ Run `build.bat`. The first build recompiles the game and takes a while. The exe 
 ## Notes for Development
 
 - `config/game.toml` holds the library addresses. It was completed by hand, so do not write it again with `xbe_symbols`.
-- `src/game/hooks.cpp` holds the replaced game functions: reading back shader constants, the widescreen switch, and the intro skip (called from the `[[hook]]` in `config/game.toml`).
+- `src/game/hooks.cpp` holds the replaced game functions: reading back shader constants, the widescreen switch, the intro skip (called from the `[[hook]]` in `config/game.toml`), and the clock of a race frame: the game runs races at 30 frames a second, and its own wait could lose a vertical blank and show a frame for 50 ms.
 - `src/game/recomp_menu.cpp` holds the Recomp Options page: it edits the game's menu scripts as they are read and gives the rows their values. It also adds Quit Game to the main menu.
-- `sdk` is Xbox XBE Recomp at commit `d4a5888` with local changes, which `config/sdk-local-changes.patch` also holds as a patch: a process object behind the threads (the game crashed at boot without it), pacing by the game's presentation interval, four stream sound calls, the HDR paper white and peak brightness settings with their slider rows, hiding the mouse cursor in Fullscreen and Borderless, and what RecompLauncher needs (`--game`, `--prepare`, `RECOMPLAUNCHER_DATA`). The rest is debug output.
+- `sdk` is Xbox XBE Recomp at commit `d4a5888` with local changes, which `config/sdk-local-changes.patch` also holds as a patch: a process object behind the threads (the game crashed at boot without it), pacing by the game's presentation interval, four stream sound calls, the HDR paper white and peak brightness settings with their slider rows, hiding the mouse cursor in Fullscreen and Borderless, what RecompLauncher needs (`--game`, `--prepare`, `RECOMPLAUNCHER_DATA`), an exact frame timer, shaders and pipelines kept in `shadercache` for the next start, and `XBE_FRAMES=<file.csv>`, which writes a line of timings for each frame. The rest is debug output.
 - `recomplauncher.json` describes the settings and paths to RecompLauncher. Change it with them.
 - `release.bat v1.0.0` makes `MXSuperfly-v1.0.0-Windows-x64.zip`.
 - `tools/capture.ps1` runs the game with scripted input and saves frames.

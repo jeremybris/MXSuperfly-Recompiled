@@ -6,6 +6,7 @@
 #include <fstream>
 #include <map>
 
+#include "gpu/backend.h"
 #include "kernel/disc.h"
 #include "kernel/kernel.h"
 #include "kernel/exports.h"
@@ -480,6 +481,10 @@ static uint64_t Offset(File& f, uint32_t off) {
 
 // pages is the FILE_SEGMENT_ELEMENT array for scatter and gather, 0 for one buffer
 static uint32_t Transfer(const Args& a, bool write, uint32_t pages) {
+    struct Timed {
+        std::chrono::steady_clock::time_point t = std::chrono::steady_clock::now();
+        ~Timed() { gpu::g_perf_file_ns += uint64_t(std::chrono::nanoseconds(std::chrono::steady_clock::now() - t).count()); }
+    } timed;
     uint32_t h = a[0], event = a[1], apc = a[2], apc_ctx = a[3], iosb = a[4], buf = a[5], len = a[6], off = a[7];
     auto f = FileFromHandle(h);
     if (!f || (!f->fp && !f->entry)) return kInvalidHandle;

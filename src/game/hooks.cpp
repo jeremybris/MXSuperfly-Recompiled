@@ -1,5 +1,7 @@
 // Hooks for default.xbe. A strong definition replaces the recompiled function at that address; [[hook]] entries of
 // config/game.toml call functions defined here from the middle of one.
+#include <algorithm>
+#include <chrono>
 #include <cstring>
 
 #include "app/app.h"
@@ -55,4 +57,22 @@ bool g_mx_skip_intro = true;  // settings.toml: skip_intro
 void MxSkipIntro(X86Context& ctx, uint8_t* base) {
     (void)base;
     if (g_mx_skip_intro) ctx.ebx = (ctx.ebx & ~0xFFu) | 1;
+}
+
+// 0x233B0: a race clears the flag at 0x363E54, then spins until its vertical blank callback has counted two blanks: 30
+// frames a second. A blank that falls just before the wait is lost and the frame lasts three, 50 ms, a visible hitch.
+// Here a race frame starts on an exact 1/30 s clock; one that ran late is made up for by the next.
+X86_FUNC(sub_000233B0) {
+    using clock = std::chrono::steady_clock;
+    constexpr auto kFrame = std::chrono::nanoseconds(1000000000 / 30);
+    static clock::time_point next;
+    (void)base;
+    auto now = clock::now();
+    next += kFrame;
+    if (next < now - kFrame || next > now + kFrame) next = now;  // the first, or after a load or a pause
+    app::SleepUntil(next);
+    *static_cast<uint8_t*>(HostPtr(0x363E54)) = 1;
+    W32(0x363E50, 0);
+    ctx.eax = 0;
+    kernel::Return(ctx, 0, 0);
 }

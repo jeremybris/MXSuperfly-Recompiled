@@ -1,4 +1,5 @@
 #pragma once
+#include <chrono>
 #include <cstdint>
 #include <filesystem>
 #include <mutex>
@@ -118,6 +119,8 @@ std::recursive_mutex& UiLock();
 // local change (MX Unleashed port): blanks, the vertical blanks at 60 Hz the title asks each swap to last; two or more
 // hold whatever the cap is
 void Pace(uint32_t blanks = 1);
+// to within a few hundredths of a millisecond, without keeping a core busy; any thread
+void SleepUntil(std::chrono::steady_clock::time_point t);
 void WaitForFocus();  // the title's thread, before a present: pause_on_focus_loss
 
 }  // namespace app

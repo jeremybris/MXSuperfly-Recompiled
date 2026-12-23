@@ -399,6 +399,8 @@ private:
     void BuildPipelineKey(const State& s, const Assembled& a, uint64_t vh, uint64_t ph, PsoKey& k);
     ID3D12PipelineState* EnsurePipeline(const PsoKey& k, bool wait);
     void PostPipeline(const PsoKey& k, uint64_t hash);
+    void QueuePipeline(const PsoKey& k, uint64_t hash);
+    void BuildKnownPipelines();
     void TakeBuiltPipelines();
     ComPtr<ID3D12PipelineState> CreatePipeline(const PsoKey& k);
     void FillPipelineDesc(const PsoKey& k, ID3DBlob* vs, ID3DBlob* ps, D3D12_GRAPHICS_PIPELINE_STATE_DESC& d) const;
@@ -565,6 +567,7 @@ private:
     std::unordered_map<uint64_t, ComPtr<ID3D12PipelineState>> psos_;
     // async shaders: a draw whose pipeline is on the build threads is skipped until it is back
     std::unordered_set<uint64_t> building_;
+    PipelineList pipeline_list_;
     std::mutex built_lock_;
     std::vector<std::pair<uint64_t, ComPtr<ID3D12PipelineState>>> built_;  // under built_lock_
     std::atomic<bool> built_ready_{false};
@@ -688,6 +691,7 @@ bool D3D12Backend::Init(uint32_t width, uint32_t height) {
                                      ui_heap_->GetGPUDescriptorHandleForHeapStart());
     }
     LoadSettings();
+    BuildKnownPipelines();
     Begin();
     if (hooks_) hooks_->Reset(*this);
     LOGI("d3d12: %ux%u guest, %ux%u window, render scale %.3f", width, height, bb_w_, bb_h_, scale_);
@@ -1739,11 +1743,26 @@ ID3D12PipelineState* D3D12Backend::EnsurePipeline(const PsoKey& k, bool wait) {
     }
     PerfScope perf_compile{g_perf.compile};
     g_perf.psos++;
+    pipeline_list_.Add(k);
     return (psos_[h] = CreatePipeline(k)).Get();
+}
+
+// what past sessions drew with is built while the title starts, so its first draw does not wait
+void D3D12Backend::BuildKnownPipelines() {
+    shaders_.Keep("d3d12_shaders");
+    std::vector<PsoKey> keys = pipeline_list_.Open("d3d12_pipelines");
+    if (!app::Get().async_shaders) return;
+    for (const PsoKey& k : keys)
+        if (shaders_.Ready(k.vs) && shaders_.Ready(k.ps)) QueuePipeline(k, Hash(&k, sizeof(k)));
 }
 
 void D3D12Backend::PostPipeline(const PsoKey& k, uint64_t hash) {
     unfinished_ = true;
+    pipeline_list_.Add(k);
+    QueuePipeline(k, hash);
+}
+
+void D3D12Backend::QueuePipeline(const PsoKey& k, uint64_t hash) {
     if (!building_.insert(hash).second) return;
     PostBuild([this, k, hash] {
         ComPtr<ID3D12PipelineState> pso = CreatePipeline(k);
@@ -3121,6 +3140,7 @@ void D3D12Backend::Present(const Surface& front) {
     ReleaseOldTextures();
     ResetFrame();
     CountFps();
+    if (diag::Frames()) LogFrame(hold);
     if (diag::Perf()) LogPerf();
     ApplySettings();
 }

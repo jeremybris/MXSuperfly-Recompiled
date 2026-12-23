@@ -5,9 +5,13 @@
 #include <algorithm>
 #include <cstring>
 #include <deque>
+#include <filesystem>
+#include <share.h>
 #include <thread>
 
+#include "app/app.h"
 #include "core/log.h"
+#include "gpu/backend_common.h"
 #include "gpu/shaders.h"
 
 using Microsoft::WRL::ComPtr;
@@ -102,9 +106,121 @@ uint64_t ShaderBuilds::Register(std::string src, const char* entry, const char* 
     return hash;
 }
 
+namespace {
+
+struct RecordHeader {
+    uint32_t size;
+    uint32_t check;
+};
+constexpr uint32_t kRecordMax = 16u << 20;
+
+uint32_t Check(const uint8_t* p, size_t n) {
+    uint64_t h = Hash(p, n);
+    return uint32_t(h ^ h >> 32);
+}
+
+// the link's time stamp: another build may write its shaders or keys differently
+uint64_t BuildId() {
+    auto base = reinterpret_cast<const uint8_t*>(GetModuleHandleW(nullptr));
+    auto nt = reinterpret_cast<const IMAGE_NT_HEADERS*>(base + reinterpret_cast<const IMAGE_DOS_HEADER*>(base)->e_lfanew);
+    return uint64_t(nt->FileHeader.TimeDateStamp) << 32 | nt->OptionalHeader.SizeOfImage;
+}
+
+}  // namespace
+
+RecordFile::~RecordFile() {
+    if (f_) std::fclose(f_);
+}
+
+void RecordFile::Open(const std::string& name, const std::function<void(const uint8_t*, size_t)>& take) {
+    std::lock_guard lock(lock_);
+    if (f_) return;
+    std::error_code ec;
+    std::filesystem::path dir = app::CacheDir() / "shadercache";
+    std::filesystem::create_directories(dir, ec);
+    std::filesystem::path path = dir / (name + ".bin");
+    std::vector<uint8_t> data;
+    if (FILE* f = _wfopen(path.c_str(), L"rb")) {
+        std::fseek(f, 0, SEEK_END);
+        long size = std::ftell(f);
+        std::fseek(f, 0, SEEK_SET);
+        data.resize(size > 0 ? size_t(size) : 0);
+        data.resize(std::fread(data.data(), 1, data.size(), f));
+        std::fclose(f);
+    }
+    const uint64_t id = BuildId();
+    size_t good = 0;
+    if (data.size() >= sizeof(id) && !std::memcmp(data.data(), &id, sizeof(id))) {
+        good = sizeof(id);
+        RecordHeader h;
+        while (good + sizeof(h) <= data.size()) {
+            std::memcpy(&h, data.data() + good, sizeof(h));
+            const uint8_t* p = data.data() + good + sizeof(h);
+            if (h.size > kRecordMax || h.size > data.size() - good - sizeof(h) || Check(p, h.size) != h.check) break;
+            take(p, h.size);
+            good += sizeof(h) + h.size;
+        }
+        if (good < data.size()) std::filesystem::resize_file(path, good, ec);
+    }
+    // a second copy of the game running keeps nothing
+    f_ = _wfsopen(path.c_str(), good ? L"ab" : L"wb", _SH_DENYWR);
+    if (f_ && !good) {
+        std::fwrite(&id, sizeof(id), 1, f_);
+        std::fflush(f_);
+    }
+}
+
+void RecordFile::Append(const void* data, size_t size, const void* more, size_t more_size) {
+    std::vector<uint8_t> r(sizeof(RecordHeader) + size + more_size);
+    uint8_t* p = r.data() + sizeof(RecordHeader);
+    std::memcpy(p, data, size);
+    if (more_size) std::memcpy(p + size, more, more_size);
+    RecordHeader h{uint32_t(size + more_size), Check(p, size + more_size)};
+    std::memcpy(r.data(), &h, sizeof(h));
+    std::lock_guard lock(lock_);
+    if (!f_ || h.size > kRecordMax) return;
+    std::fwrite(r.data(), 1, r.size(), f_);
+    std::fflush(f_);
+}
+
+std::vector<PsoKey> PipelineList::Open(const std::string& name) {
+    std::vector<PsoKey> keys;
+    file_.Open(name, [&](const uint8_t* p, size_t n) {
+        PsoKey k;
+        if (n != sizeof(k)) return;
+        std::memcpy(&k, p, n);
+        if (known_.insert(Hash(&k, sizeof(k))).second) keys.push_back(k);
+    });
+    return keys;
+}
+
+void PipelineList::Add(const PsoKey& k) {
+    if (known_.insert(Hash(&k, sizeof(k))).second) file_.Append(&k, sizeof(k));
+}
+
+void ShaderBuilds::Keep(const std::string& name) {
+    size_t n = 0;
+    file_.Open(name, [&](const uint8_t* p, size_t size) {
+        uint64_t hash;
+        if (size <= sizeof(hash)) return;
+        std::memcpy(&hash, p, sizeof(hash));
+        ComPtr<ID3DBlob> code;
+        if (FAILED(D3DCreateBlob(size - sizeof(hash), &code))) return;
+        std::memcpy(code->GetBufferPointer(), p + sizeof(hash), size - sizeof(hash));
+        std::lock_guard lock(lock_);
+        Shader& s = shaders_[hash];
+        if (s.state != State::Source) return;
+        s.code = std::move(code);
+        s.state = State::Done;
+        n++;
+    });
+    LOGR("Shaders kept from earlier sessions: %zu", n);
+}
+
 bool ShaderBuilds::Ready(uint64_t hash) {
     std::lock_guard lock(lock_);
-    return shaders_[hash].state == State::Done;
+    auto it = shaders_.find(hash);  // one not registered yet must stay unknown, Register gives it its source
+    return it != shaders_.end() && it->second.state == State::Done;
 }
 
 ID3DBlob* ShaderBuilds::Code(uint64_t hash) {
@@ -120,6 +236,7 @@ ID3DBlob* ShaderBuilds::Code(uint64_t hash) {
         LOGE("%s compile failed: %s", s.profile.c_str(), errors.c_str());
         LOGE("%s", s.text.c_str());
     }
+    if (code) file_.Append(&hash, sizeof(hash), code->GetBufferPointer(), code->GetBufferSize());
     lock.lock();
     s.code = std::move(code);
     s.text = {};

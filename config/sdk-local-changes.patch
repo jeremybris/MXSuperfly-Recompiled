@@ -1,8 +1,14 @@
 diff --git a/runtime/app/app.h b/runtime/app/app.h
-index 9bd5e75..3272ca8 100644
+index 9bd5e75..b6118e8 100644
 --- a/runtime/app/app.h
 +++ b/runtime/app/app.h
-@@ -30,6 +30,8 @@ struct Settings {
+@@ -1,4 +1,5 @@
+ #pragma once
++#include <chrono>
+ #include <cstdint>
+ #include <filesystem>
+ #include <mutex>
+@@ -30,6 +31,8 @@ struct Settings {
      uint32_t colour_blind = 0;       // 0 off, 1 protanopia, 2 deuteranopia, 3 tritanopia
      bool vsync = true;
      bool hdr_output = true;          // HDR10 on a display with Windows HDR on
@@ -11,7 +17,7 @@ index 9bd5e75..3272ca8 100644
      uint32_t msaa = 0;               // samples a pixel, 0 off
      uint32_t aniso = 0;              // 0 off
      Renderer renderer = DefaultRenderer();  // one that fails to start, or loses the GPU, gives way to the others
-@@ -69,6 +71,20 @@ bool Widescreen();
+@@ -69,6 +72,20 @@ bool Widescreen();
  float FrameAspect();
  
  std::filesystem::path ExeDir();
@@ -32,7 +38,7 @@ index 9bd5e75..3272ca8 100644
  // the game in assets (game_files.cpp): its folder and this executable's xbe, from the extracted files or a disc
  // image (.iso), which it mounts as D:; false after telling the player what is missing
  struct GameFiles {
-@@ -80,8 +96,11 @@ std::string Sha1(const std::vector<uint8_t>& data);  // lower case hex
+@@ -80,8 +97,11 @@ std::string Sha1(const std::vector<uint8_t>& data);  // lower case hex
  // the recompiled code, <exe>.dll, built from the game in assets when missing or out of date (game_code.cpp) and
  // loaded; false after telling the player why the game cannot start, or when they chose not to start it yet
  bool PrepareGameCode(const GameFiles& game);
@@ -44,7 +50,7 @@ index 9bd5e75..3272ca8 100644
  // boot splash: GameInfo::splash .bmp or .png beside the exe, up before the game window
  bool OpenSplash();        // window thread, at launch; false without one, and the game window opens at once
  void SplashFirstFrame();  // the game's first Swap: waits out the splash's minimum, then opens the game window
-@@ -96,7 +115,9 @@ void FinishHandover();  // any thread but the window thread's: opens the game wi
+@@ -96,7 +116,11 @@ void FinishHandover();  // any thread but the window thread's: opens the game wi
  std::recursive_mutex& UiLock();
  
  // sleeps out the rest of the frame for the fps cap
@@ -52,6 +58,8 @@ index 9bd5e75..3272ca8 100644
 +// local change (MX Unleashed port): blanks, the vertical blanks at 60 Hz the title asks each swap to last; two or more
 +// hold whatever the cap is
 +void Pace(uint32_t blanks = 1);
++// to within a few hundredths of a millisecond, without keeping a core busy; any thread
++void SleepUntil(std::chrono::steady_clock::time_point t);
  void WaitForFocus();  // the title's thread, before a present: pause_on_focus_loss
  
  }  // namespace app
@@ -204,7 +212,7 @@ index 4a8867c..3fdb546 100644
      }
      std::wstring text = other_name.filename().wstring() +
 diff --git a/runtime/app/main.cpp b/runtime/app/main.cpp
-index 4621b72..f80b006 100644
+index 4621b72..623585a 100644
 --- a/runtime/app/main.cpp
 +++ b/runtime/app/main.cpp
 @@ -6,6 +6,9 @@
@@ -328,11 +336,29 @@ index 4621b72..f80b006 100644
  void ApplyDisplay() { PostMessageW(g_hwnd, kApplyDisplay, 0, 0); }
  void OpenGameWindow(bool apply) { SendMessageW(g_hwnd, kOpenWindow, apply, 0); }
  
-@@ -249,12 +323,14 @@ uint32_t RefreshRate() {
+@@ -249,12 +323,32 @@ uint32_t RefreshRate() {
  
  }  // namespace
  
 -void Pace() {
++void SleepUntil(std::chrono::steady_clock::time_point t) {
++    using clock = std::chrono::steady_clock;
++    // Windows 10 1803 and later; Sleep's own steps are 1 ms at best, 16 ms for a window Windows thinks is hidden
++    thread_local HANDLE timer = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
++    constexpr auto kSpin = std::chrono::microseconds(700);  // the timer can be this late
++    for (auto left = t - clock::now(); left > kSpin; left = t - clock::now()) {
++        LARGE_INTEGER due;
++        due.QuadPart = -int64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(left - kSpin).count() / 100) - 1;
++        if (!timer || !SetWaitableTimer(timer, &due, 0, nullptr, nullptr, FALSE)) {
++            if (left < std::chrono::milliseconds(2)) break;
++            Sleep(1);
++        } else {
++            WaitForSingleObject(timer, INFINITE);
++        }
++    }
++    while (clock::now() < t) std::this_thread::yield();
++}
++
 +void Pace(uint32_t blanks) {
      using clock = std::chrono::steady_clock;
      static clock::time_point next = clock::now();
@@ -344,7 +370,17 @@ index 4621b72..f80b006 100644
      if (!cap) {
          next = now;
          return;
-@@ -307,7 +383,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
+@@ -262,8 +356,7 @@ void Pace() {
+     auto period = std::chrono::nanoseconds(1000000000ull / cap);
+     next += period;
+     if (next < now - period) next = now;
+-    while (clock::now() + std::chrono::milliseconds(2) < next) Sleep(1);
+-    while (clock::now() < next) std::this_thread::yield();
++    SleepUntil(next);
+ }
+ 
+ }  // namespace app
+@@ -307,7 +400,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
      std::string log = app::kGame.log;
      if (app::Instance() > 1) log += "-" + std::to_string(app::Instance());
      std::filesystem::path capture = DroppedCapture();
@@ -353,7 +389,7 @@ index 4621b72..f80b006 100644
      app::Load();
      if (app::kGame.init) app::kGame.init();
      if (relaunched && !logx::kVerbose) LOGR("Relaunched: %s", IMAGE_XBE);
-@@ -316,6 +392,11 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
+@@ -316,6 +409,11 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
      app::GameFiles game;
      if (!app::FindGame(game)) return 1;
      if (!capture.empty()) return MixDropped(capture, game);
@@ -365,7 +401,7 @@ index 4621b72..f80b006 100644
      if (!app::PrepareGameCode(game)) return 1;
  
      bool splash = app::OpenSplash(), handover = app::StartHandover();
-@@ -325,6 +406,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
+@@ -325,6 +423,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
      wc.lpfnWndProc = app::WndProc;
      wc.hInstance = inst;
      wc.hIcon = LoadIconW(inst, MAKEINTRESOURCEW(1));
@@ -373,7 +409,7 @@ index 4621b72..f80b006 100644
      wc.hbrBackground = static_cast<HBRUSH>(GetStockObject(BLACK_BRUSH));
      wc.lpszClassName = app::kGame.name;
      RegisterClassExW(&wc);
-@@ -352,7 +434,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
+@@ -352,7 +451,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
      std::wstring hdd = app::Instance() > 1 ? L"hdd" + std::to_wstring(app::Instance()) : L"hdd";
      if (app::Instance())
          SetWindowTextW(app::g_hwnd, (std::wstring(app::kGame.title) + L" [" + std::to_wstring(app::Instance()) + L"]").c_str());
@@ -589,6 +625,23 @@ index 577cd69..5dcabb2 100644
      f.close();
      if (f) MoveFileExW(tmp.c_str(), File().c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
  }
+diff --git a/runtime/core/diag.h b/runtime/core/diag.h
+index f9dd243..cb2caf9 100644
+--- a/runtime/core/diag.h
++++ b/runtime/core/diag.h
+@@ -11,6 +11,12 @@ inline bool Perf() {
+     return on;
+ }
+ 
++// XBE_FRAMES: a file that gets one line for each frame shown or held, with where its time went (local change)
++inline const wchar_t* Frames() {
++    static const wchar_t* v = _wgetenv(L"XBE_FRAMES");
++    return v;
++}
++
+ // XBE_CAPTURE_DIR: where F3 saves a frame, empty: captures beside the exe
+ inline const std::filesystem::path& CaptureDir() {
+     static const std::filesystem::path dir = [] {
 diff --git a/runtime/core/log.h b/runtime/core/log.h
 index ea8516c..5849c80 100644
 --- a/runtime/core/log.h
@@ -630,8 +683,20 @@ index 96e97e8..8a173e8 100644
          if (dispatch::InCode(v)) out.push_back({offset, v});
      }
      return out;
+diff --git a/runtime/gpu/backend.h b/runtime/gpu/backend.h
+index 1094c9b..4ca2a7d 100644
+--- a/runtime/gpu/backend.h
++++ b/runtime/gpu/backend.h
+@@ -85,6 +85,7 @@ std::unique_ptr<Backend> CreateThreadedBackend(std::unique_ptr<Backend> inner);
+ std::unique_ptr<Backend> CreateThreadedBackend(std::unique_ptr<Backend> inner, app::Renderer renderer);
+ 
+ // perf diagnostic: the title's thread recording for the render thread, and waiting on it
++inline std::atomic<uint64_t> g_perf_file_ns{0}, g_perf_title_ns{0};  // reading files; the title between two swaps
+ inline std::atomic<uint64_t> g_perf_capture_ns{0}, g_perf_wait_ns{0}, g_perf_waits{0};
+ inline std::atomic<uint64_t> g_perf_wait_kind_ns[6];  // read-back, resource, fence, flush, copy, next frame
+ inline std::atomic<uint64_t> g_perf_sync_late{0}, g_perf_sync_block{0};  // read-backs the title waited for, by cause
 diff --git a/runtime/gpu/backend_common.cpp b/runtime/gpu/backend_common.cpp
-index 4e403a7..50ad22f 100644
+index 4e403a7..63b62dc 100644
 --- a/runtime/gpu/backend_common.cpp
 +++ b/runtime/gpu/backend_common.cpp
 @@ -1,5 +1,6 @@
@@ -653,7 +718,38 @@ index 4e403a7..50ad22f 100644
  
  constexpr uint32_t kFmtD16 = 0x2C;     // D3DFMT_D16
  constexpr uint32_t kFmtLinD16 = 0x30;  // D3DFMT_LIN_D16
-@@ -881,6 +884,8 @@ void CaptureInputs(CaptureLog& cap, const State& s, const Assembled& a, const Dr
+@@ -783,6 +786,30 @@ DrawnRect ReadDrawnRect(uint32_t src_rects, uint32_t dst_points, uint32_t i) {
+ // a guest coordinate read as unsigned, times the host scale
+ UINT ScaleUnsigned(int32_t v, float sc) { return UINT(uint32_t(v) * sc); }
+ 
++void LogFrame(bool held) {
++    static FILE* f = [] {
++        FILE* o = _wfopen(diag::Frames(), L"w");
++        if (o) std::fputs("t,dt,held,title,file,draw,compile,sig,texup,present,swap,sync,copy,newtex,targets,shaders,psos\n", o);
++        return o;
++    }();
++    static PerfClock::time_point start = PerfClock::now(), last = start;
++    static Perf was;
++    if (!f) return;
++    auto now = PerfClock::now();
++    auto ms = [](auto d) { return std::chrono::duration<double, std::milli>(d).count(); };
++    const Perf& p = g_perf;
++    if (p.draws < was.draws) was = Perf{};  // LogPerf started again
++    std::fprintf(f, "%.2f,%.2f,%d,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%llu,%llu,%llu,%llu\n", ms(now - start),
++                 ms(now - last), held, g_perf_title_ns.load() / 1e6, g_perf_file_ns.exchange(0) / 1e6, p.draw - was.draw,
++                 p.compile - was.compile, p.sig - was.sig, p.texup - was.texup, p.present - was.present, p.swap - was.swap,
++                 p.sync - was.sync, p.copy - was.copy, (unsigned long long)(p.newtex - was.newtex),
++                 (unsigned long long)(p.targets - was.targets), (unsigned long long)(p.shaders - was.shaders),
++                 (unsigned long long)(p.psos - was.psos));
++    std::fflush(f);
++    was = p;
++    last = now;
++}
++
+ void LogPerf() {
+     static PerfClock::time_point perf_start = PerfClock::now();
+     static uint64_t perf_frames = 0;
+@@ -881,6 +908,8 @@ void CaptureInputs(CaptureLog& cap, const State& s, const Assembled& a, const Dr
          }
      }
      fprintf(cap.file, "\n     quad %g %g %g %g", c.quad[0], c.quad[1], c.quad[2], c.quad[3]);
@@ -662,7 +758,7 @@ index 4e403a7..50ad22f 100644
  }
  
  constexpr uint32_t kCapturedLevels = 3;  // below level 0
-@@ -923,6 +928,8 @@ void CaptureStages(CaptureLog& cap, const State& s, const DrawConstants& c) {
+@@ -923,6 +952,8 @@ void CaptureStages(CaptureLog& cap, const State& s, const DrawConstants& c) {
  
  // each shader once, as translated
  void CaptureShader(CaptureLog& cap, const char* kind, uint64_t key, const std::string& src) {
@@ -671,7 +767,7 @@ index 4e403a7..50ad22f 100644
      if (!cap.shaders.insert(key).second) return;
      char name[48];
      snprintf(name, sizeof(name), "%s_%016llX.hlsl", kind, (unsigned long long)key);
-@@ -957,7 +964,9 @@ void WriteDrawLine(CaptureLog& cap, const State& s, const DrawCall& d, const Pso
+@@ -957,7 +988,9 @@ void WriteDrawLine(CaptureLog& cap, const State& s, const DrawCall& d, const Pso
  
  // small draws: their inputs and constants; every draw: its stages; then ends the draw's line
  void EndDrawLine(CaptureLog& cap, const State& s, const Assembled& a, uint32_t count, const DrawConstants& c) {
@@ -682,7 +778,7 @@ index 4e403a7..50ad22f 100644
      CaptureStages(cap, s, c);
      fputc('\n', cap.file);
  }
-@@ -1059,7 +1068,25 @@ float SdrWhiteNits(HMONITOR mon) {
+@@ -1059,7 +1092,25 @@ float SdrWhiteNits(HMONITOR mon) {
      return kDefaultPaperNits;
  }
  
@@ -708,7 +804,7 @@ index 4e403a7..50ad22f 100644
      HMONITOR mon = MonitorFromWindow(static_cast<HWND>(app::Window()), MONITOR_DEFAULTTONEAREST);
      if (factory_ && mon == mon_ && factory_->IsCurrent()) return display_;
      mon_ = mon;
-@@ -1074,12 +1101,15 @@ const HdrDisplay& HdrWatch::Update() {
+@@ -1074,12 +1125,15 @@ const HdrDisplay& HdrWatch::Update() {
      if (found && desc.MaxLuminance > 0 && desc.MaxLuminance <= kMaxPeakNits) display_.peak = desc.MaxLuminance;
      display_.paper = SdrWhiteNits(mon);
      g_hdr_on = display_.on;
@@ -725,10 +821,27 @@ index 4e403a7..50ad22f 100644
  namespace {
  
 diff --git a/runtime/gpu/backend_common.h b/runtime/gpu/backend_common.h
-index 3d2c655..61767ef 100644
+index 3d2c655..7468b8f 100644
 --- a/runtime/gpu/backend_common.h
 +++ b/runtime/gpu/backend_common.h
-@@ -351,10 +351,15 @@ public:
+@@ -73,7 +73,7 @@ struct Perf {
+ extern Perf g_perf;
+ struct PerfScope {
+     double& acc;
+-    bool on = diag::Perf();
++    bool on = diag::Perf() || diag::Frames();
+     PerfClock::time_point t = on ? PerfClock::now() : PerfClock::time_point{};
+     ~PerfScope() {
+         if (on) acc += PerfMs(t);
+@@ -238,6 +238,7 @@ constexpr int kRampBlue = 512;
+ 
+ // diagnostics
+ bool CaptureOn();  // F3 captures only with diag::CaptureDir set
++void LogFrame(bool held);  // each present, with diag::Frames; before LogPerf
+ void LogPerf();    // once a second with diag::Perf
+ 
+ // guest values
+@@ -351,10 +352,15 @@ public:
      const HdrDisplay& Update();
  
  private:
@@ -758,6 +871,301 @@ index 3722752..9fabab8 100644
  }
  
  void CallLog::Open(const std::filesystem::path& dir) {
+diff --git a/runtime/gpu/d3d11.cpp b/runtime/gpu/d3d11.cpp
+index 309601f..29b72f6 100644
+--- a/runtime/gpu/d3d11.cpp
++++ b/runtime/gpu/d3d11.cpp
+@@ -591,6 +591,7 @@ bool D3D11Backend::Init(uint32_t width, uint32_t height) {
+     msaa_set_ = app::Get().msaa;
+     msaa_ = Samples(msaa_set_);
+     texturedumper::Update();
++    shaders_.Keep("d3d11_shaders");
+     hooks_ = g_render_hooks.get();
+     if (hooks_) {
+         hooks_->Settings();
+@@ -2453,6 +2454,7 @@ void D3D11Backend::Present(const Surface& front) {
+     PollLate();
+     ReleaseOldTextures();
+     CountFps();
++    if (diag::Frames()) LogFrame(hold);
+     if (diag::Perf()) LogPerf();
+     ApplySettings();
+ }
+diff --git a/runtime/gpu/d3d12.cpp b/runtime/gpu/d3d12.cpp
+index 9fe2699..c1161c6 100644
+--- a/runtime/gpu/d3d12.cpp
++++ b/runtime/gpu/d3d12.cpp
+@@ -399,6 +399,8 @@ private:
+     void BuildPipelineKey(const State& s, const Assembled& a, uint64_t vh, uint64_t ph, PsoKey& k);
+     ID3D12PipelineState* EnsurePipeline(const PsoKey& k, bool wait);
+     void PostPipeline(const PsoKey& k, uint64_t hash);
++    void QueuePipeline(const PsoKey& k, uint64_t hash);
++    void BuildKnownPipelines();
+     void TakeBuiltPipelines();
+     ComPtr<ID3D12PipelineState> CreatePipeline(const PsoKey& k);
+     void FillPipelineDesc(const PsoKey& k, ID3DBlob* vs, ID3DBlob* ps, D3D12_GRAPHICS_PIPELINE_STATE_DESC& d) const;
+@@ -565,6 +567,7 @@ private:
+     std::unordered_map<uint64_t, ComPtr<ID3D12PipelineState>> psos_;
+     // async shaders: a draw whose pipeline is on the build threads is skipped until it is back
+     std::unordered_set<uint64_t> building_;
++    PipelineList pipeline_list_;
+     std::mutex built_lock_;
+     std::vector<std::pair<uint64_t, ComPtr<ID3D12PipelineState>>> built_;  // under built_lock_
+     std::atomic<bool> built_ready_{false};
+@@ -688,6 +691,7 @@ bool D3D12Backend::Init(uint32_t width, uint32_t height) {
+                                      ui_heap_->GetGPUDescriptorHandleForHeapStart());
+     }
+     LoadSettings();
++    BuildKnownPipelines();
+     Begin();
+     if (hooks_) hooks_->Reset(*this);
+     LOGI("d3d12: %ux%u guest, %ux%u window, render scale %.3f", width, height, bb_w_, bb_h_, scale_);
+@@ -1739,11 +1743,26 @@ ID3D12PipelineState* D3D12Backend::EnsurePipeline(const PsoKey& k, bool wait) {
+     }
+     PerfScope perf_compile{g_perf.compile};
+     g_perf.psos++;
++    pipeline_list_.Add(k);
+     return (psos_[h] = CreatePipeline(k)).Get();
+ }
+ 
++// what past sessions drew with is built while the title starts, so its first draw does not wait
++void D3D12Backend::BuildKnownPipelines() {
++    shaders_.Keep("d3d12_shaders");
++    std::vector<PsoKey> keys = pipeline_list_.Open("d3d12_pipelines");
++    if (!app::Get().async_shaders) return;
++    for (const PsoKey& k : keys)
++        if (shaders_.Ready(k.vs) && shaders_.Ready(k.ps)) QueuePipeline(k, Hash(&k, sizeof(k)));
++}
++
+ void D3D12Backend::PostPipeline(const PsoKey& k, uint64_t hash) {
+     unfinished_ = true;
++    pipeline_list_.Add(k);
++    QueuePipeline(k, hash);
++}
++
++void D3D12Backend::QueuePipeline(const PsoKey& k, uint64_t hash) {
+     if (!building_.insert(hash).second) return;
+     PostBuild([this, k, hash] {
+         ComPtr<ID3D12PipelineState> pso = CreatePipeline(k);
+@@ -3121,6 +3140,7 @@ void D3D12Backend::Present(const Surface& front) {
+     ReleaseOldTextures();
+     ResetFrame();
+     CountFps();
++    if (diag::Frames()) LogFrame(hold);
+     if (diag::Perf()) LogPerf();
+     ApplySettings();
+ }
+diff --git a/runtime/gpu/shader_builds.cpp b/runtime/gpu/shader_builds.cpp
+index 4284007..8271cdc 100644
+--- a/runtime/gpu/shader_builds.cpp
++++ b/runtime/gpu/shader_builds.cpp
+@@ -5,9 +5,13 @@
+ #include <algorithm>
+ #include <cstring>
+ #include <deque>
++#include <filesystem>
++#include <share.h>
+ #include <thread>
+ 
++#include "app/app.h"
+ #include "core/log.h"
++#include "gpu/backend_common.h"
+ #include "gpu/shaders.h"
+ 
+ using Microsoft::WRL::ComPtr;
+@@ -102,9 +106,121 @@ uint64_t ShaderBuilds::Register(std::string src, const char* entry, const char*
+     return hash;
+ }
+ 
++namespace {
++
++struct RecordHeader {
++    uint32_t size;
++    uint32_t check;
++};
++constexpr uint32_t kRecordMax = 16u << 20;
++
++uint32_t Check(const uint8_t* p, size_t n) {
++    uint64_t h = Hash(p, n);
++    return uint32_t(h ^ h >> 32);
++}
++
++// the link's time stamp: another build may write its shaders or keys differently
++uint64_t BuildId() {
++    auto base = reinterpret_cast<const uint8_t*>(GetModuleHandleW(nullptr));
++    auto nt = reinterpret_cast<const IMAGE_NT_HEADERS*>(base + reinterpret_cast<const IMAGE_DOS_HEADER*>(base)->e_lfanew);
++    return uint64_t(nt->FileHeader.TimeDateStamp) << 32 | nt->OptionalHeader.SizeOfImage;
++}
++
++}  // namespace
++
++RecordFile::~RecordFile() {
++    if (f_) std::fclose(f_);
++}
++
++void RecordFile::Open(const std::string& name, const std::function<void(const uint8_t*, size_t)>& take) {
++    std::lock_guard lock(lock_);
++    if (f_) return;
++    std::error_code ec;
++    std::filesystem::path dir = app::CacheDir() / "shadercache";
++    std::filesystem::create_directories(dir, ec);
++    std::filesystem::path path = dir / (name + ".bin");
++    std::vector<uint8_t> data;
++    if (FILE* f = _wfopen(path.c_str(), L"rb")) {
++        std::fseek(f, 0, SEEK_END);
++        long size = std::ftell(f);
++        std::fseek(f, 0, SEEK_SET);
++        data.resize(size > 0 ? size_t(size) : 0);
++        data.resize(std::fread(data.data(), 1, data.size(), f));
++        std::fclose(f);
++    }
++    const uint64_t id = BuildId();
++    size_t good = 0;
++    if (data.size() >= sizeof(id) && !std::memcmp(data.data(), &id, sizeof(id))) {
++        good = sizeof(id);
++        RecordHeader h;
++        while (good + sizeof(h) <= data.size()) {
++            std::memcpy(&h, data.data() + good, sizeof(h));
++            const uint8_t* p = data.data() + good + sizeof(h);
++            if (h.size > kRecordMax || h.size > data.size() - good - sizeof(h) || Check(p, h.size) != h.check) break;
++            take(p, h.size);
++            good += sizeof(h) + h.size;
++        }
++        if (good < data.size()) std::filesystem::resize_file(path, good, ec);
++    }
++    // a second copy of the game running keeps nothing
++    f_ = _wfsopen(path.c_str(), good ? L"ab" : L"wb", _SH_DENYWR);
++    if (f_ && !good) {
++        std::fwrite(&id, sizeof(id), 1, f_);
++        std::fflush(f_);
++    }
++}
++
++void RecordFile::Append(const void* data, size_t size, const void* more, size_t more_size) {
++    std::vector<uint8_t> r(sizeof(RecordHeader) + size + more_size);
++    uint8_t* p = r.data() + sizeof(RecordHeader);
++    std::memcpy(p, data, size);
++    if (more_size) std::memcpy(p + size, more, more_size);
++    RecordHeader h{uint32_t(size + more_size), Check(p, size + more_size)};
++    std::memcpy(r.data(), &h, sizeof(h));
++    std::lock_guard lock(lock_);
++    if (!f_ || h.size > kRecordMax) return;
++    std::fwrite(r.data(), 1, r.size(), f_);
++    std::fflush(f_);
++}
++
++std::vector<PsoKey> PipelineList::Open(const std::string& name) {
++    std::vector<PsoKey> keys;
++    file_.Open(name, [&](const uint8_t* p, size_t n) {
++        PsoKey k;
++        if (n != sizeof(k)) return;
++        std::memcpy(&k, p, n);
++        if (known_.insert(Hash(&k, sizeof(k))).second) keys.push_back(k);
++    });
++    return keys;
++}
++
++void PipelineList::Add(const PsoKey& k) {
++    if (known_.insert(Hash(&k, sizeof(k))).second) file_.Append(&k, sizeof(k));
++}
++
++void ShaderBuilds::Keep(const std::string& name) {
++    size_t n = 0;
++    file_.Open(name, [&](const uint8_t* p, size_t size) {
++        uint64_t hash;
++        if (size <= sizeof(hash)) return;
++        std::memcpy(&hash, p, sizeof(hash));
++        ComPtr<ID3DBlob> code;
++        if (FAILED(D3DCreateBlob(size - sizeof(hash), &code))) return;
++        std::memcpy(code->GetBufferPointer(), p + sizeof(hash), size - sizeof(hash));
++        std::lock_guard lock(lock_);
++        Shader& s = shaders_[hash];
++        if (s.state != State::Source) return;
++        s.code = std::move(code);
++        s.state = State::Done;
++        n++;
++    });
++    LOGR("Shaders kept from earlier sessions: %zu", n);
++}
++
+ bool ShaderBuilds::Ready(uint64_t hash) {
+     std::lock_guard lock(lock_);
+-    return shaders_[hash].state == State::Done;
++    auto it = shaders_.find(hash);  // one not registered yet must stay unknown, Register gives it its source
++    return it != shaders_.end() && it->second.state == State::Done;
+ }
+ 
+ ID3DBlob* ShaderBuilds::Code(uint64_t hash) {
+@@ -120,6 +236,7 @@ ID3DBlob* ShaderBuilds::Code(uint64_t hash) {
+         LOGE("%s compile failed: %s", s.profile.c_str(), errors.c_str());
+         LOGE("%s", s.text.c_str());
+     }
++    if (code) file_.Append(&hash, sizeof(hash), code->GetBufferPointer(), code->GetBufferSize());
+     lock.lock();
+     s.code = std::move(code);
+     s.text = {};
+diff --git a/runtime/gpu/shader_builds.h b/runtime/gpu/shader_builds.h
+index fa28060..cf16aea 100644
+--- a/runtime/gpu/shader_builds.h
++++ b/runtime/gpu/shader_builds.h
+@@ -17,6 +17,8 @@
+ #include <mutex>
+ #include <string>
+ #include <unordered_map>
++#include <unordered_set>
++#include <vector>
+ 
+ namespace gpu {
+ 
+@@ -28,6 +30,32 @@ void PostBuild(std::function<void()> job);
+ // drops the jobs not started and waits for the running ones, before the renderer they reach goes
+ void DropBuilds();
+ 
++// Records kept from one session to the next in CacheDir()/shadercache, any thread. Only this very executable reads them
++// back; what a kill cut short is dropped.
++class RecordFile {
++public:
++    ~RecordFile();
++    // hands each record to take, then opens the file for more; the name is without folder or extension
++    void Open(const std::string& name, const std::function<void(const uint8_t*, size_t)>& take);
++    void Append(const void* data, size_t size, const void* more = nullptr, size_t more_size = 0);
++
++private:
++    FILE* f_ = nullptr;
++    std::mutex lock_;
++};
++
++struct PsoKey;
++// the pipelines past sessions drew with, to build before the title asks for them
++class PipelineList {
++public:
++    std::vector<PsoKey> Open(const std::string& name);
++    void Add(const PsoKey& k);  // the render thread
++
++private:
++    RecordFile file_;
++    std::unordered_set<uint64_t> known_;
++};
++
+ // Shaders by source hash, any thread. Register keeps the source, Code compiles it the first time it is asked for.
+ class ShaderBuilds {
+ public:
+@@ -38,6 +66,7 @@ public:
+     uint64_t Register(std::string src, const char* entry, const char* profile);
+     ID3DBlob* Code(uint64_t hash);  // null when it does not compile, the errors logged once
+     bool Ready(uint64_t hash);      // Code returns at once
++    void Keep(const std::string& name);  // past sessions' shaders are there from the start, new ones are saved
+ 
+ private:
+     static Microsoft::WRL::ComPtr<ID3DBlob> CompileDxbc(const std::string& src, const std::string& entry,
+@@ -54,6 +83,7 @@ private:
+     std::unordered_map<uint64_t, Shader> shaders_;
+     std::mutex lock_;
+     std::condition_variable done_;
++    RecordFile file_;
+ };
+ 
+ }  // namespace gpu
 diff --git a/runtime/gpu/texturedumper.cpp b/runtime/gpu/texturedumper.cpp
 index a5310aa..fb5e438 100644
 --- a/runtime/gpu/texturedumper.cpp
@@ -772,10 +1180,35 @@ index a5310aa..fb5e438 100644
      if (now.dumping) {
          g.dump_dir = root / "dumps";
 diff --git a/runtime/gpu/vulkan.cpp b/runtime/gpu/vulkan.cpp
-index 009b9c8..7850b46 100644
+index 009b9c8..ec516f6 100644
 --- a/runtime/gpu/vulkan.cpp
 +++ b/runtime/gpu/vulkan.cpp
-@@ -1257,10 +1257,10 @@ bool VulkanBackend::CreateLayouts() {
+@@ -712,6 +712,8 @@ private:
+     void BuildPipelineKey(const State& s, const Assembled& a, uint64_t vh, uint64_t ph, PsoKey& k);
+     VkPipeline EnsurePipeline(const PsoKey& k, bool wait);
+     void PostPipeline(const PsoKey& k, uint64_t hash);
++    void QueuePipeline(const PsoKey& k, uint64_t hash);
++    void BuildKnownPipelines();
+     void TakeBuiltPipelines();
+     VkPipeline CreatePipeline(const PsoKey& k);
+     VkShaderModule EnsurePointShader(bool sprite);
+@@ -867,6 +869,7 @@ private:
+     std::unordered_map<uint64_t, VkPipeline> pipelines_;
+     // async shaders: a draw whose pipeline is on the build threads is skipped until it is back
+     std::unordered_set<uint64_t> building_;
++    PipelineList pipeline_list_;
+     std::mutex built_lock_;
+     std::vector<std::pair<uint64_t, VkPipeline>> built_;  // under built_lock_
+     std::atomic<bool> built_ready_{false};
+@@ -981,6 +984,7 @@ bool VulkanBackend::Init(uint32_t width, uint32_t height) {
+     LOGR("vulkan: %ux%u guest, %ux%u window, render scale %.3f", width, height, bb_w_, bb_h_, scale_);
+     started_ = true;
+     g_started++;
++    BuildKnownPipelines();
+     hooks_ = g_render_hooks.get();
+     if (hooks_) {
+         hooks_->Settings();
+@@ -1257,10 +1261,10 @@ bool VulkanBackend::CreateLayouts() {
      return vkCreatePipelineLayout(device_, &li, nullptr, &layout_) == VK_SUCCESS;
  }
  
@@ -788,6 +1221,64 @@ index 009b9c8..7850b46 100644
      std::filesystem::create_directories(dir, ec);
      wchar_t exe[MAX_PATH];
      GetModuleFileNameW(nullptr, exe, MAX_PATH);
+@@ -2623,11 +2627,26 @@ VkPipeline VulkanBackend::EnsurePipeline(const PsoKey& k, bool wait) {
+     }
+     PerfScope perf_compile{g_perf.compile};
+     g_perf.psos++;
++    pipeline_list_.Add(k);
+     return pipelines_[h] = CreatePipeline(k);
+ }
+ 
++// what past sessions drew with is built while the title starts, so its first draw does not wait
++void VulkanBackend::BuildKnownPipelines() {
++    shaders_.Keep("vulkan_shaders");
++    std::vector<PsoKey> keys = pipeline_list_.Open("vulkan_pipelines");
++    if (!app::Get().async_shaders) return;
++    for (const PsoKey& k : keys)
++        if (shaders_.Ready(k.vs) && shaders_.Ready(k.ps)) QueuePipeline(k, Hash(&k, sizeof(k)));
++}
++
+ void VulkanBackend::PostPipeline(const PsoKey& k, uint64_t hash) {
+     unfinished_ = true;
++    pipeline_list_.Add(k);
++    QueuePipeline(k, hash);
++}
++
++void VulkanBackend::QueuePipeline(const PsoKey& k, uint64_t hash) {
+     if (!building_.insert(hash).second) return;
+     PostBuild([this, k, hash] {
+         VkPipeline p = CreatePipeline(k);
+@@ -3631,6 +3650,7 @@ void VulkanBackend::Present(const Surface& front) {
+     ResetFrame();
+     ReleaseOldTextures();
+     CountFps();
++    if (diag::Frames()) LogFrame(hold);
+     if (diag::Perf()) LogPerf();
+     ApplySettings();
+     if (cache_unsaved_ && std::chrono::steady_clock::now() - cache_t_.load() > kCacheIdle) SavePipelineCache();
+diff --git a/runtime/kernel/files.cpp b/runtime/kernel/files.cpp
+index 4b54cdd..69213a2 100644
+--- a/runtime/kernel/files.cpp
++++ b/runtime/kernel/files.cpp
+@@ -6,6 +6,7 @@
+ #include <fstream>
+ #include <map>
+ 
++#include "gpu/backend.h"
+ #include "kernel/disc.h"
+ #include "kernel/kernel.h"
+ #include "kernel/exports.h"
+@@ -480,6 +481,10 @@ static uint64_t Offset(File& f, uint32_t off) {
+ 
+ // pages is the FILE_SEGMENT_ELEMENT array for scatter and gather, 0 for one buffer
+ static uint32_t Transfer(const Args& a, bool write, uint32_t pages) {
++    struct Timed {
++        std::chrono::steady_clock::time_point t = std::chrono::steady_clock::now();
++        ~Timed() { gpu::g_perf_file_ns += uint64_t(std::chrono::nanoseconds(std::chrono::steady_clock::now() - t).count()); }
++    } timed;
+     uint32_t h = a[0], event = a[1], apc = a[2], apc_ctx = a[3], iosb = a[4], buf = a[5], len = a[6], off = a[7];
+     auto f = FileFromHandle(h);
+     if (!f || (!f->fp && !f->entry)) return kInvalidHandle;
 diff --git a/runtime/kernel/threads.cpp b/runtime/kernel/threads.cpp
 index 137c57f..7d1e3eb 100644
 --- a/runtime/kernel/threads.cpp
@@ -807,7 +1298,7 @@ index 137c57f..7d1e3eb 100644
  }
  
 diff --git a/runtime/xdk/d3d8.cpp b/runtime/xdk/d3d8.cpp
-index ff3f81e..5a67370 100644
+index ff3f81e..306f73f 100644
 --- a/runtime/xdk/d3d8.cpp
 +++ b/runtime/xdk/d3d8.cpp
 @@ -257,6 +257,10 @@ void CallerRef(uint32_t res) {
@@ -835,6 +1326,15 @@ index ff3f81e..5a67370 100644
      if (!w) w = 640;
      if (!h) h = 480;
      uint32_t ms = R32(pp + 0x10);  // D3DMULTISAMPLE_TYPE: samples across in bits 4-7, down in bits 0-3
+@@ -479,7 +487,7 @@ void VerticalBlank(X86Context& ctx) {
+     auto next = clock::now();
+     for (;;) {
+         next = std::max(next + std::chrono::microseconds(16667), clock::now());
+-        std::this_thread::sleep_until(next);
++        app::SleepUntil(next);
+         uint32_t count = Dev(XDK_CDevice_VBlankCount) + 1, swaps = Dev(kDevSwapCount);
+         SetDev(XDK_CDevice_VBlankCount, count);
+         ObjectRef event = FromPointer(kDevice + XDK_CDevice_VBlankEvent);
 @@ -578,6 +586,11 @@ HLE_STDCALL(D3D_BlockOnResource, 1) {
                  LOGI("d3d: BlockOnResource on surface %08X, stack %08X %08X %08X %08X", data, code[0], code[1], code[2], code[3]);
              }
@@ -847,7 +1347,16 @@ index ff3f81e..5a67370 100644
          } else {
              g_backend->WaitResource(res);
          }
-@@ -943,7 +956,7 @@ static uint32_t SwapFrame() {
+@@ -917,6 +930,8 @@ std::atomic<uint32_t> g_presents{0};
+ }  // namespace
+ 
+ static uint32_t SwapFrame() {
++    static auto title_from = std::chrono::steady_clock::now();
++    gpu::g_perf_title_ns = uint64_t(std::chrono::nanoseconds(std::chrono::steady_clock::now() - title_from).count());
+     app::SplashFirstFrame();
+     // handed over from the previous instance: the window opens on the second frame, the first picture with
+     // anything drawn over it right after
+@@ -943,7 +958,7 @@ static uint32_t SwapFrame() {
      Walk(Dev(kDevPush));  // reports asked for at the end of the frame
      // the overlay covers the frame buffer while it is on
      if (g_backend) g_backend->Present(SurfaceOf(g_overlay_on ? g_overlay : g_buffers[1]));
@@ -856,7 +1365,15 @@ index ff3f81e..5a67370 100644
      // like the XDK, the surfaces stay put and their memory rotates: titles keep back buffer pointers and copy its data
      uint32_t last = g_buffers[g_buffer_count - 1], data = R32(last + 4), lk = R32(last + 8);
      for (uint32_t i = g_buffer_count - 1; i > 0; i--) {
-@@ -1335,6 +1348,7 @@ HLE_STDCALL(D3DDevice_SetVertexShader, 1) {
+@@ -955,6 +970,7 @@ static uint32_t SwapFrame() {
+     g_state.rt = SurfaceOf(Dev(kDevRenderTarget));
+     uint32_t n = Dev(kDevSwapCount) + 1;
+     SetDev(kDevSwapCount, n);
++    title_from = std::chrono::steady_clock::now();
+     return n;
+ }
+ 
+@@ -1335,6 +1351,7 @@ HLE_STDCALL(D3DDevice_SetVertexShader, 1) {
      // titles cache the handle GetVertexShader returns to skip redundant material setup
      if (XDK_CDevice_VertexShaderHandle != xdk::kUnknown) SetDev(XDK_CDevice_VertexShaderHandle, h);
      g_state.vs = nullptr;
@@ -864,7 +1381,7 @@ index ff3f81e..5a67370 100644
      if (h & 1) {
          auto it = g_vs.find(h);
          if (it != g_vs.end()) {
-@@ -1484,6 +1498,13 @@ std::shared_ptr<gpu::VertexShader> SelectedShader(uint32_t handle, uint32_t slot
+@@ -1484,6 +1501,13 @@ std::shared_ptr<gpu::VertexShader> SelectedShader(uint32_t handle, uint32_t slot
      return KeptShader(std::move(vs));
  }
  
@@ -878,7 +1395,7 @@ index ff3f81e..5a67370 100644
  // the bound shader's program with SetVertexShaderInput's layout, looked up again when either changes
  std::shared_ptr<gpu::VertexShader> InputShader() {
      std::shared_ptr<gpu::VertexShader> bound = g_state.vs_handle & 1 ? g_state.vs : nullptr;
-@@ -1507,14 +1528,18 @@ HLE_STDCALL(D3DDevice_LoadVertexShader, 2) {
+@@ -1507,14 +1531,18 @@ HLE_STDCALL(D3DDevice_LoadVertexShader, 2) {
          LOG_FIRST(8, "d3d: LoadVertexShader with unknown handle %08X", a[0]);
          return 0;
      }
@@ -897,7 +1414,7 @@ index ff3f81e..5a67370 100644
      return 0;
  }
  
-@@ -1529,6 +1554,7 @@ HLE_STDCALL(D3DDevice_SelectVertexShader, 2) {
+@@ -1529,6 +1557,7 @@ HLE_STDCALL(D3DDevice_SelectVertexShader, 2) {
          return 0;
      }
      g_state.vs = SelectedShader(handle, a[1]);
@@ -905,7 +1422,7 @@ index ff3f81e..5a67370 100644
      if (handle) g_state.vs_handle = handle;
      return 0;
  }
-@@ -1931,7 +1957,10 @@ constexpr uint32_t kProgramStart = 0x1EA0;
+@@ -1931,7 +1960,10 @@ constexpr uint32_t kProgramStart = 0x1EA0;
  // false for any other method
  bool ApplyProgramStart(uint32_t m, uint32_t v) {
      if (m != kProgramStart) return false;

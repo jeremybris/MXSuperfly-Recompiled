@@ -591,6 +591,7 @@ bool D3D11Backend::Init(uint32_t width, uint32_t height) {
     msaa_set_ = app::Get().msaa;
     msaa_ = Samples(msaa_set_);
     texturedumper::Update();
+    shaders_.Keep("d3d11_shaders");
     hooks_ = g_render_hooks.get();
     if (hooks_) {
         hooks_->Settings();
@@ -2453,6 +2454,7 @@ void D3D11Backend::Present(const Surface& front) {
     PollLate();
     ReleaseOldTextures();
     CountFps();
+    if (diag::Frames()) LogFrame(hold);
     if (diag::Perf()) LogPerf();
     ApplySettings();
 }

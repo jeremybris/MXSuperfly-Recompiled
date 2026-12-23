@@ -487,7 +487,7 @@ void VerticalBlank(X86Context& ctx) {
     auto next = clock::now();
     for (;;) {
         next = std::max(next + std::chrono::microseconds(16667), clock::now());
-        std::this_thread::sleep_until(next);
+        app::SleepUntil(next);
         uint32_t count = Dev(XDK_CDevice_VBlankCount) + 1, swaps = Dev(kDevSwapCount);
         SetDev(XDK_CDevice_VBlankCount, count);
         ObjectRef event = FromPointer(kDevice + XDK_CDevice_VBlankEvent);
@@ -930,6 +930,8 @@ std::atomic<uint32_t> g_presents{0};
 }  // namespace
 
 static uint32_t SwapFrame() {
+    static auto title_from = std::chrono::steady_clock::now();
+    gpu::g_perf_title_ns = uint64_t(std::chrono::nanoseconds(std::chrono::steady_clock::now() - title_from).count());
     app::SplashFirstFrame();
     // handed over from the previous instance: the window opens on the second frame, the first picture with
     // anything drawn over it right after
@@ -968,6 +970,7 @@ static uint32_t SwapFrame() {
     g_state.rt = SurfaceOf(Dev(kDevRenderTarget));
     uint32_t n = Dev(kDevSwapCount) + 1;
     SetDev(kDevSwapCount, n);
+    title_from = std::chrono::steady_clock::now();
     return n;
 }
 
