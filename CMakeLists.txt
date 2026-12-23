@@ -37,3 +37,6 @@ endif()
 
 # target name = GAME_EXE in build.bat, xbe = GAME_XBE
 add_xbe_image(MXSuperfly default.xbe game.toml ${GAME_PARTITIONS} game)
+
+# the executable names its .pdb without the build folder, which would hold the user name of whoever built it
+target_link_options(MXSuperfly PRIVATE "LINKER:/PDBALTPATH:%_PDB%")
