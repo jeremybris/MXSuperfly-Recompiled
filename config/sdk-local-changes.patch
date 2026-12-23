@@ -1,0 +1,614 @@
+diff --git a/runtime/app/app.h b/runtime/app/app.h
+index 9bd5e75..692fa70 100644
+--- a/runtime/app/app.h
++++ b/runtime/app/app.h
+@@ -30,6 +30,8 @@ struct Settings {
+     uint32_t colour_blind = 0;       // 0 off, 1 protanopia, 2 deuteranopia, 3 tritanopia
+     bool vsync = true;
+     bool hdr_output = true;          // HDR10 on a display with Windows HDR on
++    uint32_t hdr_paper_white = 0;    // nits of SDR white in HDR output, 0 as Windows has it
++    uint32_t hdr_peak = 0;           // nits of the brightest highlights, 0 as the display reports
+     uint32_t msaa = 0;               // samples a pixel, 0 off
+     uint32_t aniso = 0;              // 0 off
+     Renderer renderer = DefaultRenderer();  // one that fails to start, or loses the GPU, gives way to the others
+@@ -82,6 +84,7 @@ std::string Sha1(const std::vector<uint8_t>& data);  // lower case hex
+ bool PrepareGameCode(const GameFiles& game);
+ int Instance();  // --instance N on the command line, 0 without: a second copy on this PC for system link tests
+ void* Window();  // HWND
++void RefreshCursor();  // shows or hides the mouse cursor after a change of display mode or of the overlay
+ // boot splash: GameInfo::splash .bmp or .png beside the exe, up before the game window
+ bool OpenSplash();        // window thread, at launch; false without one, and the game window opens at once
+ void SplashFirstFrame();  // the game's first Swap: waits out the splash's minimum, then opens the game window
+@@ -96,7 +99,9 @@ void FinishHandover();  // any thread but the window thread's: opens the game wi
+ std::recursive_mutex& UiLock();
+ 
+ // sleeps out the rest of the frame for the fps cap
+-void Pace();
++// local change (MX Unleashed port): blanks, the vertical blanks at 60 Hz the title asks each swap to last; two or more
++// hold whatever the cap is
++void Pace(uint32_t blanks = 1);
+ void WaitForFocus();  // the title's thread, before a present: pause_on_focus_loss
+ 
+ }  // namespace app
+diff --git a/runtime/app/main.cpp b/runtime/app/main.cpp
+index 4621b72..f4ec9e2 100644
+--- a/runtime/app/main.cpp
++++ b/runtime/app/main.cpp
+@@ -20,6 +20,7 @@
+ #include <backends/imgui_impl_win32.h>
+ 
+ #include "app/app.h"
++#include "app/panel.h"
+ #include "core/input.h"
+ #include "core/log.h"
+ #include "gpu/backend.h"
+@@ -147,9 +148,18 @@ void ApplyNow() {
+         SetWindowLongPtrW(g_hwnd, GWL_STYLE, WS_POPUP | visible);
+         SetWindowPos(g_hwnd, HWND_NOTOPMOST, m.left, m.top, m.right - m.left, m.bottom - m.top, SWP_FRAMECHANGED);
+     }
++    RefreshCursor();
+ }
+ 
++// over a game that fills the screen, except while the settings overlay takes the mouse
++bool CursorHidden() { return Get().display_mode != DisplayMode::Windowed && !panel::IsOpen(); }
++
+ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
++    // before ImGui, which still shows its own cursor until the frame after the overlay closes
++    if (msg == WM_SETCURSOR && LOWORD(lp) == HTCLIENT && CursorHidden()) {
++        SetCursor(nullptr);
++        return TRUE;
++    }
+     {
+         std::lock_guard lock(UiLock());
+         if (ImGui::GetCurrentContext() && ImGui_ImplWin32_WndProcHandler(hwnd, msg, wp, lp)) return 1;
+@@ -223,6 +233,9 @@ std::recursive_mutex& UiLock() {
+     return m;
+ }
+ 
++// Windows asks for the cursor only when the mouse moves
++void RefreshCursor() { PostMessageW(g_hwnd, WM_SETCURSOR, WPARAM(g_hwnd), MAKELPARAM(HTCLIENT, WM_MOUSEMOVE)); }
++
+ void ApplyDisplay() { PostMessageW(g_hwnd, kApplyDisplay, 0, 0); }
+ void OpenGameWindow(bool apply) { SendMessageW(g_hwnd, kOpenWindow, apply, 0); }
+ 
+@@ -249,12 +262,14 @@ uint32_t RefreshRate() {
+ 
+ }  // namespace
+ 
+-void Pace() {
++void Pace(uint32_t blanks) {
+     using clock = std::chrono::steady_clock;
+     static clock::time_point next = clock::now();
+     uint32_t cap = Get().fps_cap;
+     if (cap == kFpsCapRefresh) cap = RefreshRate();
+     auto now = clock::now();
++    // local change (MX Unleashed port): a title that asks for 30 or 20 frames a second steps its world by that
++    if (blanks > 1 && (!cap || cap > 60 / blanks)) cap = 60 / blanks;
+     if (!cap) {
+         next = now;
+         return;
+@@ -325,6 +340,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
+     wc.lpfnWndProc = app::WndProc;
+     wc.hInstance = inst;
+     wc.hIcon = LoadIconW(inst, MAKEINTRESOURCEW(1));
++    wc.hCursor = LoadCursorW(nullptr, MAKEINTRESOURCEW(32512));  // IDC_ARROW
+     wc.hbrBackground = static_cast<HBRUSH>(GetStockObject(BLACK_BRUSH));
+     wc.lpszClassName = app::kGame.name;
+     RegisterClassExW(&wc);
+diff --git a/runtime/app/panel.cpp b/runtime/app/panel.cpp
+index cedf7a2..17f25e0 100644
+--- a/runtime/app/panel.cpp
++++ b/runtime/app/panel.cpp
+@@ -71,6 +71,8 @@ enum class RowId {
+     RenderResolution,
+     Vsync,
+     HdrOutput,
++    HdrPaperWhite,
++    HdrPeak,
+     MaxFps,
+     ColourBlind,
+     Renderer,
+@@ -96,6 +98,8 @@ constexpr Row kRows[] = {
+     {RowId::RenderResolution, "RENDER RESOLUTION"},
+     {RowId::Vsync, "VERTICAL SYNC"},
+     {RowId::HdrOutput, "HDR OUTPUT"},
++    {RowId::HdrPaperWhite, "HDR PAPER WHITE"},
++    {RowId::HdrPeak, "HDR PEAK BRIGHTNESS"},
+     {RowId::MaxFps, "MAX FRAME RATE"},
+     {RowId::ColourBlind, "COLOUR BLIND MODE"},
+     {RowId::Heading, "GRAPHICS"},
+@@ -318,6 +322,29 @@ std::string Text(RowId id, Settings& s) {
+     }
+ }
+ 
++// The HDR sliders: AUTO at the left end, then the nits by steps
++
++struct Nits {
++    uint32_t& setting;
++    uint32_t lo, hi, inc;
++    float reported;  // what AUTO stands for
++};
++
++bool SliderId(RowId id) { return id == RowId::HdrPaperWhite || id == RowId::HdrPeak; }
++
++Nits NitsOf(RowId id, Settings& s) {
++    gpu::HdrDisplay d = gpu::HdrReported();
++    if (id == RowId::HdrPaperWhite) return {s.hdr_paper_white, gpu::kPaperMin, gpu::kPaperMax, 10, d.paper};
++    return {s.hdr_peak, gpu::kPeakMin, gpu::kPeakMax, 100, d.peak};
++}
++
++std::string NitsText(const Nits& n) {
++    if (!gpu::HdrOn()) return "NOT SUPPORTED";
++    if (!Get().hdr_output) return "HDR IS OFF";
++    if (!n.setting) return "AUTO (" + std::to_string(int(n.reported + 0.5f)) + ")";
++    return std::to_string(std::clamp(n.setting, n.lo, n.hi)) + " NITS";
++}
++
+ // Changes
+ 
+ // the monitor, display mode and resolution wait for Apply, as Windows' display settings do; closing drops them
+@@ -371,6 +398,7 @@ void RestoreDefaults() {
+ bool Greyed(RowId id) {
+     if (id == RowId::Renderer) return !RendererChoice();
+     if (id == RowId::HdrOutput) return !gpu::HdrOn();
++    if (SliderId(id)) return !gpu::HdrOn() || !Get().hdr_output;
+     return id == RowId::DumpFormat && !Get().dump_textures;
+ }
+ 
+@@ -412,11 +440,35 @@ int ValueBlock(const RowBox& box, const char* value) {
+     return step;
+ }
+ 
++// a step right from AUTO goes on from the value it stands for, one left of the lowest is AUTO
++void DrawNits(const Row& r) {
++    Nits n = NitsOf(r.id, Get());
++    bool greyed = Greyed(r.id);
++    bool dimmed = greyed && !t_reading;
++    int lo = int(n.lo - n.inc);
++    int was = n.setting ? int(std::clamp(n.setting, n.lo, n.hi)) : lo;
++    int at = was;
++    if (dimmed) ImGui::BeginDisabled();
++    bool changed = SliderRow(r.label, NitsText(n).c_str(), at, lo, int(n.hi), int(n.inc));
++    if (dimmed) ImGui::EndDisabled();
++    if (!changed || greyed) return;
++    if (was == lo && at == lo + int(n.inc)) {
++        int from = int(n.reported) / int(n.inc) * int(n.inc) + int(n.inc);
++        at = std::clamp(from, int(n.lo), int(n.hi));
++    }
++    n.setting = at == lo ? 0 : uint32_t(at);
++    Save();
++}
++
+ void DrawRow(const Row& r) {
+     if (r.id == RowId::Heading) {
+         Section(r.label);
+         return;
+     }
++    if (SliderId(r.id)) {
++        DrawNits(r);
++        return;
++    }
+     bool held = g_display_held && DisplayRow(r.id);
+     std::string value = DisplayRow(r.id) ? DisplayText(r.id, held ? g_held : CurrentDisplay()) : Text(r.id, Get());
+     bool greyed = Greyed(r.id);
+@@ -653,6 +705,39 @@ int OptionRow(const char* label, const char* value) {
+     return step;
+ }
+ 
++bool SliderRow(const char* label, const char* value, int& at, int lo, int hi, int inc) {
++    float fill = float(std::clamp(at, lo, hi) - lo) / float(hi - lo);
++    int was = at;
++    if (t_reading) {
++        t_reading->rows.push_back({t_reading->section, label, value, fill});
++        if (t_reading->stepped == label) at = std::clamp(at + t_reading->step * inc, lo, hi);
++        return at != was;
++    }
++    RowBox box = MeasureRow();
++    ImVec2 origin = ImGui::GetCursorScreenPos();
++    int step = OptionRow(label, value);
++    float x = box.row_w - box.block_w + box.row_h + ImGui::GetStyle().ItemSpacing.x;
++    ImVec2 left(origin.x + x, origin.y + box.row_h * 0.86f);
++    float thick = std::max(box.row_h * 0.1f, 2.0f);
++    ImDrawList* draw = ImGui::GetWindowDrawList();
++    draw->AddRectFilled(left, ImVec2(left.x + box.value_w, left.y + thick), ImGui::GetColorU32(g_colors.line));
++    draw->AddRectFilled(left, ImVec2(left.x + box.value_w * fill, left.y + thick), ImGui::GetColorU32(ImGuiCol_Text));
++    // the value between the arrows takes the drag
++    ImGui::PushID(label);
++    ImGui::PushItemFlag(ImGuiItemFlags_NoNav, true);
++    ImGui::SetCursorPos(ImVec2(box.row_x + x, box.row_y));
++    ImGui::InvisibleButton("##drag", ImVec2(box.value_w, box.row_h));
++    if (ImGui::IsItemActive()) {
++        float to = std::clamp((ImGui::GetIO().MousePos.x - left.x) / box.value_w, 0.0f, 1.0f);
++        at = lo + int(to * float(hi - lo) / float(inc) + 0.5f) * inc;
++    }
++    ImGui::PopItemFlag();
++    ImGui::PopID();
++    EndRow(box);
++    if (step) at = std::clamp(at + step * inc, lo, hi);
++    return at != was;
++}
++
+ bool ButtonRow(const char* label) {
+     if (t_reading) return false;
+     RowBox box = MeasureRow();
+@@ -670,6 +755,7 @@ bool IsOpen() { return g_open.load(std::memory_order_relaxed); }
+ void Toggle() {
+     g_open.store(!IsOpen(), std::memory_order_relaxed);
+     g_display_held = false;
++    RefreshCursor();
+ }
+ 
+ void Draw(double) {
+diff --git a/runtime/app/panel.h b/runtime/app/panel.h
+index 63c8842..c40237f 100644
+--- a/runtime/app/panel.h
++++ b/runtime/app/panel.h
+@@ -58,6 +58,7 @@ struct MenuRow {
+     std::string section;
+     std::string label;
+     std::string value;
++    float fill = -1;  // a slider's place from 0 to 1, below 0 for any other row
+ };
+ std::vector<MenuRow> SettingsRows();
+ void StepSettingsRow(const std::string& label, int step);  // -1 or 1. The display rows apply at once
+@@ -66,6 +67,8 @@ void StepSettingsRow(const std::string& label, int step);  // -1 or 1. The displ
+ 
+ void Section(const char* title);
+ int OptionRow(const char* label, const char* value);  // -1 or 1 when stepped, else 0
++// a value with a bar under it, dragged or stepped by inc without going around; true when changed
++bool SliderRow(const char* label, const char* value, int& at, int lo, int hi, int inc);
+ bool ButtonRow(const char* label);                    // true when picked
+ void SetHint(const char* text);                       // beside the buttons, for this frame
+ 
+diff --git a/runtime/app/settings.cpp b/runtime/app/settings.cpp
+index 577cd69..c799122 100644
+--- a/runtime/app/settings.cpp
++++ b/runtime/app/settings.cpp
+@@ -72,6 +72,8 @@ void Load() {
+     s.colour_blind = std::min(t["colour_blind"].value_or(s.colour_blind), 3u);
+     s.vsync = t["vsync"].value_or(s.vsync);
+     s.hdr_output = t["hdr_output"].value_or(s.hdr_output);
++    s.hdr_paper_white = t["hdr_paper_white"].value_or(s.hdr_paper_white);
++    s.hdr_peak = t["hdr_peak"].value_or(s.hdr_peak);
+     s.msaa = std::min(t["msaa"].value_or(s.msaa), 8u);
+     s.aniso = t["anisotropic_filtering"].value_or(s.aniso);
+     s.renderer = ParseRenderer(t, s.renderer);
+@@ -103,6 +105,8 @@ toml::table Table() {
+                   {"colour_blind", int64_t(s.colour_blind)},
+                   {"vsync", s.vsync},
+                   {"hdr_output", s.hdr_output},
++                  {"hdr_paper_white", int64_t(s.hdr_paper_white)},
++                  {"hdr_peak", int64_t(s.hdr_peak)},
+                   {"msaa", int64_t(s.msaa)},
+                   {"anisotropic_filtering", int64_t(s.aniso)},
+                   {"renderer", kRenderers[uint32_t(s.renderer)]},
+diff --git a/runtime/core/log.h b/runtime/core/log.h
+index ea8516c..5849c80 100644
+--- a/runtime/core/log.h
++++ b/runtime/core/log.h
+@@ -2,6 +2,7 @@
+ #include <atomic>
+ #include <cstdarg>
+ #include <cstdint>
++#include <cstdlib>
+ #include <string>
+ 
+ namespace logx {
+@@ -15,8 +16,12 @@ void Write(Level lv, const char* fmt, ...) __attribute__((format(printf, 2, 3)))
+ void Flush();
+ const std::string& Path();
+ 
++// local change (MX Unleashed port): XBE_VERBOSE=1 gives a release build the debug build's log
+ #ifdef NDEBUG
+-inline constexpr bool kVerbose = false;
++inline const bool kVerbose = [] {
++    const char* v = std::getenv("XBE_VERBOSE");
++    return v && *v && *v != '0';
++}();
+ #else
+ inline constexpr bool kVerbose = true;
+ #endif
+diff --git a/runtime/cpu/dispatch.cpp b/runtime/cpu/dispatch.cpp
+index 96e97e8..8a173e8 100644
+--- a/runtime/cpu/dispatch.cpp
++++ b/runtime/cpu/dispatch.cpp
+@@ -222,7 +222,9 @@ std::vector<StackEntry> GuestStack(const X86Context& ctx, int words) {
+     for (int i = 0; i < words; i++) {
+         uint32_t offset = uint32_t(i) * 4;
+         if (!mem::IsCommitted(ctx.esp + offset)) break;
+-        uint32_t v = R32(ctx.esp + offset);
++        // local change (MX Superfly port): another thread may be exiting, its stack freed since the check above
++        uint32_t v = 0;
++        if (!ReadProcessMemory(GetCurrentProcess(), HostPtr(ctx.esp + offset), &v, 4, nullptr)) break;
+         if (dispatch::InCode(v)) out.push_back({offset, v});
+     }
+     return out;
+diff --git a/runtime/gpu/backend_common.cpp b/runtime/gpu/backend_common.cpp
+index 4e403a7..50ad22f 100644
+--- a/runtime/gpu/backend_common.cpp
++++ b/runtime/gpu/backend_common.cpp
+@@ -1,5 +1,6 @@
+ #include "gpu/backend_common.h"
+ 
++#include <cstdlib>
+ #include <d3d12.h>
+ #include <wrl/client.h>
+ 
+@@ -21,8 +22,10 @@ namespace gpu {
+ namespace {
+ 
+ constexpr float kSdrWhiteUnit = 0.08f;  // Windows' SDR white level: 1000 is 80 nits
+-constexpr float kMaxPeakNits = 4000;     // brighter is a display without calibration reporting PQ's 10000
++constexpr float kMaxPeakNits = float(kPeakMax);    // brighter is a display without calibration reporting PQ's 10000
+ std::atomic<bool> g_hdr_on{false};
++std::atomic<float> g_hdr_peak{HdrDisplay{}.peak};
++std::atomic<float> g_hdr_paper{HdrDisplay{}.paper};
+ 
+ constexpr uint32_t kFmtD16 = 0x2C;     // D3DFMT_D16
+ constexpr uint32_t kFmtLinD16 = 0x30;  // D3DFMT_LIN_D16
+@@ -881,6 +884,8 @@ void CaptureInputs(CaptureLog& cap, const State& s, const Assembled& a, const Dr
+         }
+     }
+     fprintf(cap.file, "\n     quad %g %g %g %g", c.quad[0], c.quad[1], c.quad[2], c.quad[3]);
++    fprintf(cap.file, "\n     fog %g %g %g %g colour %g %g %g rs %u", c.fog[0], c.fog[1], c.fog[2], c.fog[3], c.fog_color[0],
++            c.fog_color[1], c.fog_color[2], s.rs[kRsFogEnable]);
+ }
+ 
+ constexpr uint32_t kCapturedLevels = 3;  // below level 0
+@@ -923,6 +928,8 @@ void CaptureStages(CaptureLog& cap, const State& s, const DrawConstants& c) {
+ 
+ // each shader once, as translated
+ void CaptureShader(CaptureLog& cap, const char* kind, uint64_t key, const std::string& src) {
++    static const bool all = std::getenv("XBE_CAPTURE_ALL") != nullptr;  // local change (MX Unleashed port)
++    if (all) fprintf(cap.file, "     uses %s_%016llX\n", kind, (unsigned long long)key);
+     if (!cap.shaders.insert(key).second) return;
+     char name[48];
+     snprintf(name, sizeof(name), "%s_%016llX.hlsl", kind, (unsigned long long)key);
+@@ -957,7 +964,9 @@ void WriteDrawLine(CaptureLog& cap, const State& s, const DrawCall& d, const Pso
+ 
+ // small draws: their inputs and constants; every draw: its stages; then ends the draw's line
+ void EndDrawLine(CaptureLog& cap, const State& s, const Assembled& a, uint32_t count, const DrawConstants& c) {
+-    if (count <= kQuadVertices) CaptureInputs(cap, s, a, c);
++    // local change (MX Unleashed port): XBE_CAPTURE_ALL=1 lists every draw's
++    static const bool all = std::getenv("XBE_CAPTURE_ALL") != nullptr;
++    if (count <= kQuadVertices || all) CaptureInputs(cap, s, a, c);
+     CaptureStages(cap, s, c);
+     fputc('\n', cap.file);
+ }
+@@ -1059,7 +1068,25 @@ float SdrWhiteNits(HMONITOR mon) {
+     return kDefaultPaperNits;
+ }
+ 
++// the display with the settings' paper white and peak in HDR output; without it Vulkan still needs Windows' white
++static HdrDisplay WithSettings(HdrDisplay d) {
++    const app::Settings& s = app::Get();
++    if (!s.hdr_output) return d;
++    if (s.hdr_paper_white) d.paper = float(std::clamp(s.hdr_paper_white, kPaperMin, kPaperMax));
++    if (s.hdr_peak) d.peak = float(std::clamp(s.hdr_peak, kPeakMin, kPeakMax));
++    d.peak = std::max(d.peak, d.paper);  // white is never cut
++    return d;
++}
++
+ const HdrDisplay& HdrWatch::Update() {
++    const HdrDisplay now = WithSettings(Look());
++    if (now.on && (now.paper != used_.paper || now.peak != used_.peak)) {
++        LOGI("HDR output: paper white %.0f nits, peak %.0f nits", now.paper, now.peak);
++    }
++    return used_ = now;
++}
++
++const HdrDisplay& HdrWatch::Look() {
+     HMONITOR mon = MonitorFromWindow(static_cast<HWND>(app::Window()), MONITOR_DEFAULTTONEAREST);
+     if (factory_ && mon == mon_ && factory_->IsCurrent()) return display_;
+     mon_ = mon;
+@@ -1074,12 +1101,15 @@ const HdrDisplay& HdrWatch::Update() {
+     if (found && desc.MaxLuminance > 0 && desc.MaxLuminance <= kMaxPeakNits) display_.peak = desc.MaxLuminance;
+     display_.paper = SdrWhiteNits(mon);
+     g_hdr_on = display_.on;
++    g_hdr_peak = display_.peak;
++    g_hdr_paper = display_.paper;
+     LOGR("Display HDR: %s, peak %.0f nits, SDR white %.0f nits", display_.on ? "on" : "off", display_.peak,
+          display_.paper);
+     return display_;
+ }
+ 
+ bool HdrOn() { return g_hdr_on; }
++HdrDisplay HdrReported() { return {g_hdr_on, g_hdr_peak, g_hdr_paper}; }
+ 
+ namespace {
+ 
+diff --git a/runtime/gpu/backend_common.h b/runtime/gpu/backend_common.h
+index 3d2c655..61767ef 100644
+--- a/runtime/gpu/backend_common.h
++++ b/runtime/gpu/backend_common.h
+@@ -351,10 +351,15 @@ public:
+     const HdrDisplay& Update();
+ 
+ private:
++    const HdrDisplay& Look();
+     Microsoft::WRL::ComPtr<IDXGIFactory4> factory_;  // one made before Windows HDR was switched no longer tells
+     HMONITOR mon_ = nullptr;
+-    HdrDisplay display_;
++    HdrDisplay display_;  // as Windows and the display report
++    HdrDisplay used_;     // with the settings' paper white and peak
+ };
++HdrDisplay HdrReported();  // any thread: what the last look up found, before the settings
++// the HDR settings' range in nits
++constexpr uint32_t kPaperMin = 80, kPaperMax = 500, kPeakMin = 400, kPeakMax = 4000;
+ bool HdrOn();  // any thread: what the last look up found
+ // GameInfo::frame_colour or the colour blind setting as three float4 rows, w 1; false leaves rows as they were
+ bool FrameColour(float rows[12]);
+diff --git a/runtime/kernel/threads.cpp b/runtime/kernel/threads.cpp
+index 137c57f..7d1e3eb 100644
+--- a/runtime/kernel/threads.cpp
++++ b/runtime/kernel/threads.cpp
+@@ -46,6 +46,13 @@ void SetupGuestBlocks(Thread& t, uint32_t stack_size, uint32_t tls_size) {
+     W32(e + 0x1C, t.stack_top);                 // KTHREAD.StackBase
+     W32(e + 0x20, t.stack_top - stack_size);    // KTHREAD.StackLimit
+     W32(e + 0x28, t.tls);                       // KTHREAD.TlsData
++    // local change (MX Superfly port): XSetProcessQuantumLength writes the thread's process, one for the whole title
++    static const uint32_t process = [] {
++        uint32_t p = mem::AllocSystem(0x40, 16);
++        W32(p + 0x14, 60);                      // KPROCESS.ThreadQuantum
++        return p;
++    }();
++    W32(e + 0x44, process);                     // KTHREAD.ApcState.Process
+     W32(e + 0x12C, t.id);                       // ETHREAD.UniqueThread
+ }
+ 
+diff --git a/runtime/xdk/d3d8.cpp b/runtime/xdk/d3d8.cpp
+index ff3f81e..5a67370 100644
+--- a/runtime/xdk/d3d8.cpp
++++ b/runtime/xdk/d3d8.cpp
+@@ -257,6 +257,10 @@ void CallerRef(uint32_t res) {
+ 
+ void Walk(uint32_t end);
+ 
++// local change (MX Unleashed port): the slot the bound program starts at, kNoSlot for one SetVertexShader bound
++constexpr uint32_t kNoSlot = ~0u;
++uint32_t g_program_slot = kNoSlot;
++
+ // Hardware commands a caller still pushes go to a scratch buffer, rewound at every request once Walk has read it
+ uint32_t ScratchPush(uint32_t bytes = 0) {
+     Walk(Dev(kDevPush));
+@@ -411,9 +415,13 @@ void ApplyDefaultStates(X86Context& ctx) {
+ 
+ // The frame buffers a D3DPRESENT_PARAMETERS asks for become the device's targets, the viewport covers them. The
+ // renderer is made at the first ones' size.
++uint32_t g_swap_blanks = 1;  // local change (MX Unleashed port): see app::Pace
++
+ void SetFrameBuffers(const char* caller, uint32_t pp) {
+     uint32_t w = R32(pp), h = R32(pp + 4), fmt = R32(pp + 8), count = std::max<uint32_t>(R32(pp + 12), 1);
+     uint32_t auto_depth = R32(pp + 0x20), depth_fmt = R32(pp + 0x24), interval = R32(pp + 0x30);
++    // D3DPRESENT_INTERVAL_ONE to THREE are bits; the high bit, IMMEDIATE, only lets a late frame tear
++    g_swap_blanks = interval & 4 ? 3 : interval & 2 ? 2 : 1;
+     if (!w) w = 640;
+     if (!h) h = 480;
+     uint32_t ms = R32(pp + 0x10);  // D3DMULTISAMPLE_TYPE: samples across in bits 4-7, down in bits 0-3
+@@ -578,6 +586,11 @@ HLE_STDCALL(D3D_BlockOnResource, 1) {
+                 LOGI("d3d: BlockOnResource on surface %08X, stack %08X %08X %08X %08X", data, code[0], code[1], code[2], code[3]);
+             }
+             g_backend->Sync(data, 0);
++            // local change (MX vs. ATV Unleashed port): Sync only waits for what was drawn to the surface. A queued draw may
++            // still have to read it, and the title frees or refills it after this returns.
++            g_backend->WaitResource(res);
++            uint32_t parent = type == 0x50000 ? R32(res + 0x14) : 0;  // a texture's level is drawn with as the texture
++            if (parent) g_backend->WaitResource(parent);
+         } else {
+             g_backend->WaitResource(res);
+         }
+@@ -943,7 +956,7 @@ static uint32_t SwapFrame() {
+     Walk(Dev(kDevPush));  // reports asked for at the end of the frame
+     // the overlay covers the frame buffer while it is on
+     if (g_backend) g_backend->Present(SurfaceOf(g_overlay_on ? g_overlay : g_buffers[1]));
+-    app::Pace();
++    app::Pace(g_swap_blanks);
+     // like the XDK, the surfaces stay put and their memory rotates: titles keep back buffer pointers and copy its data
+     uint32_t last = g_buffers[g_buffer_count - 1], data = R32(last + 4), lk = R32(last + 8);
+     for (uint32_t i = g_buffer_count - 1; i > 0; i--) {
+@@ -1335,6 +1348,7 @@ HLE_STDCALL(D3DDevice_SetVertexShader, 1) {
+     // titles cache the handle GetVertexShader returns to skip redundant material setup
+     if (XDK_CDevice_VertexShaderHandle != xdk::kUnknown) SetDev(XDK_CDevice_VertexShaderHandle, h);
+     g_state.vs = nullptr;
++    g_program_slot = kNoSlot;
+     if (h & 1) {
+         auto it = g_vs.find(h);
+         if (it != g_vs.end()) {
+@@ -1484,6 +1498,13 @@ std::shared_ptr<gpu::VertexShader> SelectedShader(uint32_t handle, uint32_t slot
+     return KeptShader(std::move(vs));
+ }
+ 
++// local change (MX Unleashed port): a load over the bound program changes what runs without another select. The
++// title only selects again when the vertex layout changes.
++void RefreshProgram() {
++    if (g_program_slot == kNoSlot || !(g_state.vs_handle & 1) || !g_state.vs) return;
++    g_state.vs = SelectedShader(0, g_program_slot);
++}
++
+ // the bound shader's program with SetVertexShaderInput's layout, looked up again when either changes
+ std::shared_ptr<gpu::VertexShader> InputShader() {
+     std::shared_ptr<gpu::VertexShader> bound = g_state.vs_handle & 1 ? g_state.vs : nullptr;
+@@ -1507,14 +1528,18 @@ HLE_STDCALL(D3DDevice_LoadVertexShader, 2) {
+         LOG_FIRST(8, "d3d: LoadVertexShader with unknown handle %08X", a[0]);
+         return 0;
+     }
++    Walk(Dev(kDevPush));  // primitives pushed before it keep the old program
+     StoreProgram(a[1], it->second->program);
++    RefreshProgram();
+     return 0;
+ }
+ 
+ // (function, slot)
+ HLE_STDCALL(D3DDevice_LoadVertexShaderProgram, 2) {
+     std::lock_guard<std::recursive_mutex> lock(g_lock);
++    Walk(Dev(kDevPush));  // primitives pushed before it keep the old program
+     StoreProgram(a[1], FunctionWords(a[0]));
++    RefreshProgram();
+     return 0;
+ }
+ 
+@@ -1529,6 +1554,7 @@ HLE_STDCALL(D3DDevice_SelectVertexShader, 2) {
+         return 0;
+     }
+     g_state.vs = SelectedShader(handle, a[1]);
++    g_program_slot = a[1];
+     if (handle) g_state.vs_handle = handle;
+     return 0;
+ }
+@@ -1931,7 +1957,10 @@ constexpr uint32_t kProgramStart = 0x1EA0;
+ // false for any other method
+ bool ApplyProgramStart(uint32_t m, uint32_t v) {
+     if (m != kProgramStart) return false;
+-    if ((g_state.vs_handle & 1) && g_state.vs) g_state.vs = SelectedShader(0, v);
++    if ((g_state.vs_handle & 1) && g_state.vs) {
++        g_state.vs = SelectedShader(0, v);
++        g_program_slot = v;
++    }
+     return true;
+ }
+ 
+diff --git a/runtime/xdk/dsound.cpp b/runtime/xdk/dsound.cpp
+index da9a9dc..5dfca46 100644
+--- a/runtime/xdk/dsound.cpp
++++ b/runtime/xdk/dsound.cpp
+@@ -212,6 +212,15 @@ X86Func* Find(uint32_t guest);
+ #define SYM_IDirectSoundBuffer_SetRolloffFactor FFFFFF2C
+ #define HAS_IDirectSoundBuffer_SetRolloffFactor 0
+ #endif
++// local change (MX Unleashed port): the stream's distance and Doppler factors
++#ifndef SYM_CDirectSoundStream_SetDistanceFactor
++#define SYM_CDirectSoundStream_SetDistanceFactor FFFFFF71
++#define HAS_CDirectSoundStream_SetDistanceFactor 0
++#endif
++#ifndef SYM_CDirectSoundStream_SetDopplerFactor
++#define SYM_CDirectSoundStream_SetDopplerFactor FFFFFF72
++#define HAS_CDirectSoundStream_SetDopplerFactor 0
++#endif
+ #ifndef SYM_XAudioSetEffectData
+ #define SYM_XAudioSetEffectData FFFFFF2D
+ #define HAS_XAudioSetEffectData 0
+@@ -1614,7 +1623,8 @@ static void AuditExports() {
+         SYM(CDirectSoundStream_SetMixBinVolumes), SYM(CDirectSoundStream_SetMixBins), SYM(CDirectSoundStream_SetMaxDistance),
+         SYM(CDirectSoundStream_SetMinDistance), SYM(CDirectSoundStream_SetPosition), SYM(CDirectSoundStream_SetVelocity),
+         SYM(CDirectSoundStream_SetI3DL2Source), SYM(IDirectSoundStream_SetEG),
+-        SYM(IDirectSound_CreateSoundStream), SYM(CDirectSoundStream_PauseEx), SYM(CDirectSoundStream_SetRolloffFactor),
++        SYM(IDirectSound_CreateSoundStream), SYM(CDirectSoundStream_PauseEx), SYM(CDirectSoundStream_SetRolloffFactor), SYM(CDirectSoundStream_SetDistanceFactor),
++        SYM(CDirectSoundStream_SetDopplerFactor),
+         SYM(CDirectSoundStream_SetMode), SYM(CDirectSoundStream_SetConeAngles), SYM(CDirectSoundStream_SetConeOrientation),
+         SYM(CDirectSoundStream_SetConeOutsideVolume),
+         SYM(IDirectSoundBuffer_AddRef), SYM(IDirectSoundBuffer_GetVoiceProperties),
+@@ -2482,6 +2492,14 @@ STREAM(SetRolloffFactor, 3) {
+     v.rolloff_factor = F32(a[1]);
+     return Apply(v, a[2]);
+ }
++STREAM(SetDistanceFactor, 3) {
++    v.distance_factor = F32(a[1]);
++    return Apply(v, a[2]);
++}
++STREAM(SetDopplerFactor, 3) {
++    v.doppler_factor = F32(a[1]);
++    return Apply(v, a[2]);
++}
+ STREAM(SetMode, 3) {
+     v.mode = a[1];
+     return Apply(v, a[2]);
