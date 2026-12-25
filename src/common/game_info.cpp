@@ -2,6 +2,7 @@
 
 #include "app/app.h"
 #include "app/panel.h"
+#include "../game/cheats.h"
 
 extern bool g_mx_skip_intro;  // hooks.cpp
 void MxPadInput(int port, input::Pad& pad);  // pad_input.cpp
@@ -49,7 +50,11 @@ const app::GameInfo app::kGame = {
     .splash = L"splash",                  // optional splash.png or splash.bmp beside the exe
     .missing = L"Put the game in the assets folder: its disc image (.iso), or default.xbe with its folders beside it.",
     .images = {{"default.xbe", "MXSuperfly"}},  // each recompiled xbe and its exe, for title launches
-    .options = {{"skip_intro", &g_mx_skip_intro, nullptr}, {"widescreen", nullptr, &g_widescreen}},  // game settings kept in the settings file
+    .options = {{"skip_intro", &g_mx_skip_intro, nullptr}, {"widescreen", nullptr, &g_widescreen},
+                {"cheat_tracks", &g_mx_cheats[0], nullptr}, {"cheat_riders", &g_mx_cheats[1], nullptr},
+                {"cheat_bikes", &g_mx_cheats[2], nullptr}, {"cheat_mini_games", &g_mx_cheats[3], nullptr},
+                {"cheat_bike_classes", &g_mx_cheats[4], nullptr}, {"cheat_backyard_bash", &g_mx_cheats[5], nullptr},
+                {"cheat_mall_jump", &g_mx_cheats[6], nullptr}},  // game settings kept in the settings file
     .load = nullptr,                      // reads more from the settings file's toml::table
     .save = nullptr,                      // writes more into it
     .init = Init,                         // after the settings load, before the window and boot

@@ -23,6 +23,7 @@ Work in progress. Checked with scripted input on Windows 11 with one PC:
 | HDR | Windows' own picture of the window gets brighter and darker with Paper White on all three renderers. Peak Brightness reaches the output, but its highlights were not measured |
 | Quit Game | Closes the game from the main menu, also after a race |
 | Recomp Options page | Every setting can be changed there and is saved. Widescreen, Anisotropic Filtering and Skip Intro were seen to take effect; the others were not compared in a race |
+| Cheats page | Every cheat turns on and off there and is saved. The tracks, riders, bikes, mini-games and track editor pieces were seen to unlock, and both Xbox Live tracks load |
 | Saving and loading | The options save is made at first start and loaded after that. Career saves are not checked |
 | Sound | Menu and race sound are produced and do not clip in recordings. Nobody has listened to them |
 
@@ -41,6 +42,7 @@ Keyboard: W A S D is the left stick, the arrows the D-pad, Space A (throttle, se
 - Run `MXSuperfly.exe`. The first start compiles the game's code for your PC, this only happens once (about 20 seconds on the PC it was made on). Choose Start when it is ready.
 - **Quit Game**, the last entry of the main menu, closes the game after asking. From a race, first go back to the main menu with Quit in the pause menu.
 - Recomp settings can be adjusted in the game under Options, Recomp Options: up and down pick a setting, left and right change it, at once. The Settings overlay on F10 has the same settings and a few more, and also opens during a race.
+- Options, Cheats has a switch for each of the game's cheats, all off at first: everything at once, or only the tracks, riders, bikes, mini-games or bike classes, and the tracks Mall Jump and Backyard Bash, which were unlocked by logging in to Xbox Live. Switching one off locks again what you have not earned. The game's own button codes still work and flip the same switches.
 
 ### Linux
 
@@ -138,7 +140,8 @@ Put the extracted game files in `assets`, then run `./build.sh`. The executable 
 
 - `config/game.toml` holds the library addresses. It was completed by hand, so do not write it again with `xbe_symbols`.
 - `src/game/hooks.cpp` holds the replaced game functions: reading back shader constants, the widescreen switch, the intro skip (called from the `[[hook]]` in `config/game.toml`), and the clock of a race frame: the game runs races at 30 frames a second, and its own wait could lose a vertical blank and show a frame for 50 ms.
-- `src/game/recomp_menu.cpp` holds the Recomp Options page: it edits the game's menu scripts as they are read and gives the rows their values. It also adds Quit Game to the main menu.
+- `src/game/recomp_menu.cpp` holds the Recomp Options page: it edits the game's menu scripts as they are read and gives the rows their values. It also adds the Cheats page, and Quit Game to the main menu.
+- `src/game/cheats.cpp` holds the cheats: what each bit of the game's cheat word unlocks, and the switches for them.
 - `sdk` is Xbox XBE Recomp at commit `d4a5888` with local changes, which `config/sdk-local-changes.patch` also holds as a patch: a process object behind the threads (the game crashed at boot without it), pacing by the game's presentation interval, four stream sound calls, the HDR paper white and peak brightness settings with their slider rows, hiding the mouse cursor in Fullscreen and Borderless, what RecompLauncher needs (`--game`, `--prepare`, `RECOMPLAUNCHER_DATA`), an exact frame timer, shaders and pipelines kept in `shadercache` for the next start, and `XBE_FRAMES=<file.csv>`, which writes a line of timings for each frame. The rest is debug output.
 - `recomplauncher.json` describes the settings and paths to RecompLauncher. Change it with them.
 - `release.bat v1.0.0` makes `MXSuperfly-v1.0.0-Windows-x64.zip`. `release.sh v1.0.0 --llvm /usr/lib/llvm-15` makes `MXSuperfly-v1.0.0-Linux-x64.tar.xz` from a build, with that Clang in it for players who have none. Build it on the oldest system it should run on.

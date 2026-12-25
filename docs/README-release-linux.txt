@@ -45,6 +45,7 @@ SETTINGS
 
 In the game: Options, Recomp Options. F10 opens the same settings and a few more over the game,
 also during a race. They are kept in settings.toml beside the executable.
+Options, Cheats has a switch for each of the game's cheats, all off at first.
 "Quit Game", the last entry of the main menu, closes the game.
 
 The Linux build always draws with Vulkan.
