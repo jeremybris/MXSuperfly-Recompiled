@@ -1,15 +1,19 @@
 #include "gpu/shader_builds.h"
 
+#ifdef _WIN32
 #include <d3dcompiler.h>
+#else
+#include <sys/stat.h>
+#endif
 
 #include <algorithm>
 #include <cstring>
 #include <deque>
 #include <filesystem>
-#include <share.h>
 #include <thread>
 
 #include "app/app.h"
+#include "core/host_file.h"
 #include "core/log.h"
 #include "gpu/backend_common.h"
 #include "gpu/shaders.h"
@@ -82,12 +86,16 @@ void DropBuilds() {
 
 ComPtr<ID3DBlob> ShaderBuilds::CompileDxbc(const std::string& src, const std::string& entry,
                                            const std::string& profile, std::string& errors) {
+#ifdef _WIN32
     ComPtr<ID3DBlob> code;
     ComPtr<ID3DBlob> err;
     HRESULT hr = D3DCompile(src.data(), src.size(), nullptr, nullptr, nullptr, entry.c_str(), profile.c_str(),
                             D3DCOMPILE_OPTIMIZATION_LEVEL1, 0, &code, &err);
     if (SUCCEEDED(hr)) return code;
     if (err) errors = static_cast<const char*>(err->GetBufferPointer());
+#else
+    errors = "no Direct3D here";
+#endif
     return nullptr;
 }
 
@@ -120,10 +128,18 @@ uint32_t Check(const uint8_t* p, size_t n) {
 }
 
 // the link's time stamp: another build may write its shaders or keys differently
+// (Linux: the executable file's size and time)
 uint64_t BuildId() {
+#ifndef _WIN32
+    struct stat s {};
+    ::stat("/proc/self/exe", &s);
+    const int64_t of[] = {int64_t(s.st_size), int64_t(s.st_mtim.tv_sec), int64_t(s.st_mtim.tv_nsec)};
+    return Hash(of, sizeof(of));
+#else
     auto base = reinterpret_cast<const uint8_t*>(GetModuleHandleW(nullptr));
     auto nt = reinterpret_cast<const IMAGE_NT_HEADERS*>(base + reinterpret_cast<const IMAGE_DOS_HEADER*>(base)->e_lfanew);
     return uint64_t(nt->FileHeader.TimeDateStamp) << 32 | nt->OptionalHeader.SizeOfImage;
+#endif
 }
 
 }  // namespace
@@ -140,7 +156,7 @@ void RecordFile::Open(const std::string& name, const std::function<void(const ui
     std::filesystem::create_directories(dir, ec);
     std::filesystem::path path = dir / (name + ".bin");
     std::vector<uint8_t> data;
-    if (FILE* f = _wfopen(path.c_str(), L"rb")) {
+    if (FILE* f = OpenHostFile(path, "rb")) {
         std::fseek(f, 0, SEEK_END);
         long size = std::ftell(f);
         std::fseek(f, 0, SEEK_SET);
@@ -163,7 +179,7 @@ void RecordFile::Open(const std::string& name, const std::function<void(const ui
         if (good < data.size()) std::filesystem::resize_file(path, good, ec);
     }
     // a second copy of the game running keeps nothing
-    f_ = _wfsopen(path.c_str(), good ? L"ab" : L"wb", _SH_DENYWR);
+    f_ = OpenOwnFile(path, good ? "ab" : "wb");
     if (f_ && !good) {
         std::fwrite(&id, sizeof(id), 1, f_);
         std::fflush(f_);
@@ -205,7 +221,11 @@ void ShaderBuilds::Keep(const std::string& name) {
         if (size <= sizeof(hash)) return;
         std::memcpy(&hash, p, sizeof(hash));
         ComPtr<ID3DBlob> code;
+#ifdef _WIN32
         if (FAILED(D3DCreateBlob(size - sizeof(hash), &code))) return;
+#else
+        code.Attach(new ID3DBlob(size - sizeof(hash)));
+#endif
         std::memcpy(code->GetBufferPointer(), p + sizeof(hash), size - sizeof(hash));
         std::lock_guard lock(lock_);
         Shader& s = shaders_[hash];

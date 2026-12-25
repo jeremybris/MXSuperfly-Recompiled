@@ -7,10 +7,12 @@
 // Quit Game at the end of the main menu asks on another page the Xbox version never opens, LOAD_SAVE_OPTIONS.
 //
 // The settings themselves are the runtime's (the rows of the F10 panel), so both menus change the same ones.
+#ifdef _WIN32
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
 #include <windows.h>
+#endif
 
 #include <chrono>
 #include <cstring>
@@ -102,12 +104,17 @@ bool AddQuit(std::string& text) {
 }
 
 constexpr uint32_t kQuitYes = 3;  // the entry on this page
+#ifdef _WIN32
+#define QUIT_QUESTION "Quit to Windows?"
+#else
+#define QUIT_QUESTION "Quit to Desktop?"
+#endif
 const char* const kQuitPage =
     "INCLUDE = menu_ids.wg;\r\nINCLUDE = menu_flags.wg;\r\n\r\nMENU_HEAD\r\n{\r\n"
     "    MENU_ID = LOAD_SAVE_OPTIONS;\r\n    DELAY = ENTER 0.1;\r\n"
     "    STRING_MENU_ITEM\r\n    {\r\n        NAME = Quit Game;\r\n        POS = 0 0 0;\r\n"
     "        FLAGS = NO_SELECT MENU_TITLE;\r\n    }\r\n"
-    "    STRING_MENU_ITEM\r\n    {\r\n        NAME = Quit to Windows?;\r\n        POS = 0.5 0.35 0;\r\n"
+    "    STRING_MENU_ITEM\r\n    {\r\n        NAME = " QUIT_QUESTION ";\r\n        POS = 0.5 0.35 0;\r\n"
     "        HEIGHT = .1;\r\n        FLAGS = NO_SELECT;\r\n    }\r\n"
     "    STRING_MENU_ITEM\r\n    {\r\n        NAME = No;\r\n        HEIGHT = .07;\r\n"
     "        NEXT_MENU = CHOOSE MAIN;\r\n        NEXT_MENU = CANCEL MAIN;\r\n    }\r\n"
@@ -198,7 +205,12 @@ void QuitPressed(X86Context& __restrict ctx, uint8_t* base) {
     uint32_t event = Args{ctx}[1];
     if (event == kChoose) {
         LOGI("quit game: closing");
-        PostMessageW(static_cast<HWND>(app::Window()), WM_CLOSE, 0, 0);  // as the window's own close button
+        // as the window's own close button
+#ifdef _WIN32
+        PostMessageW(static_cast<HWND>(app::Window()), WM_CLOSE, 0, 0);
+#else
+        app::RequestClose();
+#endif
         event = uint32_t(-1);
     }
     ctx.eax = event;

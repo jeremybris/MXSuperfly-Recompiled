@@ -1,5 +1,6 @@
 // Shaders and pipelines built off the render thread.
 #pragma once
+#ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
@@ -9,10 +10,14 @@
 #include <windows.h>
 #include <d3dcommon.h>
 #include <wrl/client.h>
+#else
+#include "gpu/win_types.h"
+#endif
 
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
+#include <cstdio>
 #include <functional>
 #include <mutex>
 #include <string>

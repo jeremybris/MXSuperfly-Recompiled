@@ -10,6 +10,7 @@
 #include <utility>
 #include <vector>
 
+#ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
@@ -17,6 +18,7 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#endif
 
 #include "app/app.h"
 #include "audio/audio.h"
@@ -186,16 +188,22 @@ std::string MonitorText(const Monitor& m) {
 }
 
 // smallest first so Left steps down
-std::vector<Mode> ReadModes(const std::wstring& monitor) {
+std::vector<Mode> ReadModes(const std::string& monitor) {
     std::vector<Mode> modes;
+    auto add = [&](Mode m) {
+        auto same = [&](const Mode& o) { return SameMode(o, m); };
+        if (m.width >= 640 && std::none_of(modes.begin(), modes.end(), same)) modes.push_back(m);
+    };
+#ifdef _WIN32
+    std::wstring device(monitor.begin(), monitor.end());
     DEVMODEW dm{};
     dm.dmSize = sizeof(dm);
-    for (DWORD i = 0; EnumDisplaySettingsW(monitor.c_str(), i, &dm); i++) {
-        if (dm.dmBitsPerPel < 32 || dm.dmPelsWidth < 640) continue;
-        Mode m{dm.dmPelsWidth, dm.dmPelsHeight};
-        auto same = [&](const Mode& o) { return SameMode(o, m); };
-        if (std::none_of(modes.begin(), modes.end(), same)) modes.push_back(m);
+    for (DWORD i = 0; EnumDisplaySettingsW(device.c_str(), i, &dm); i++) {
+        if (dm.dmBitsPerPel >= 32) add({dm.dmPelsWidth, dm.dmPelsHeight});
     }
+#else
+    for (Mode m : DisplayModes(monitor)) add(m);
+#endif
     std::sort(modes.begin(), modes.end(), [](const Mode& a, const Mode& b) {
         return a.width != b.width ? a.width < b.width : a.height < b.height;
     });
@@ -205,7 +213,7 @@ std::vector<Mode> ReadModes(const std::wstring& monitor) {
 const std::vector<Mode>& Modes(const std::string& monitor) {
     static std::map<std::string, std::vector<Mode>> cache;
     auto [it, fresh] = cache.try_emplace(monitor);
-    if (fresh) it->second = ReadModes(std::wstring(monitor.begin(), monitor.end()));
+    if (fresh) it->second = ReadModes(monitor);
     return it->second;
 }
 
@@ -255,8 +263,14 @@ bool Offered(Renderer r) {
     return r != Renderer::Vulkan || vulkan;
 }
 
-// Direct3D 11 always starts: the row has a choice when another renderer does too
-bool RendererChoice() { return Offered(Renderer::D3D12) || Offered(Renderer::Vulkan); }
+// Direct3D 11 always starts: the row has a choice when another renderer does too. Linux has Vulkan alone
+bool RendererChoice() {
+#ifdef _WIN32
+    return Offered(Renderer::D3D12) || Offered(Renderer::Vulkan);
+#else
+    return false;
+#endif
+}
 
 // the setting's renderer in kRenderers, the one the game swaps to at its next frame
 int RendererIndex(const Settings& s) {
@@ -769,6 +783,7 @@ void Draw(double) {
     DrawPanel();
 }
 
+#ifdef _WIN32
 // F10 is a system key, so Windows' menu key handling is kept away from it
 bool Message(void*, uint32_t msg, uintptr_t wp, intptr_t lp, intptr_t* result) {
     if (msg == WM_SYSKEYUP && wp == VK_F10) {
@@ -781,6 +796,15 @@ bool Message(void*, uint32_t msg, uintptr_t wp, intptr_t lp, intptr_t* result) {
     *result = 0;
     return true;
 }
+#else
+bool Message(void*, uint32_t msg, uintptr_t wp, intptr_t, intptr_t* result) {
+    constexpr uintptr_t kF10 = 0x79, kEscape = 0x1B;  // Windows' key codes
+    if (msg != kMsgKeyDown || (wp != kF10 && !(wp == kEscape && IsOpen()))) return false;
+    Toggle();
+    *result = 0;
+    return true;
+}
+#endif
 
 void Pad(int, input::Pad& pad) {
     if (IsOpen()) pad = input::Pad{.connected = pad.connected};

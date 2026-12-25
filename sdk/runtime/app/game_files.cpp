@@ -1,6 +1,7 @@
 // The game in its folder, assets unless the config's [xbe] path names another: its files, or a disc image (.iso) with
 // this executable's xbe on it. The xbe must be the one this executable was recompiled from; another release's would run
 // its own data under this code.
+#ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
@@ -8,6 +9,9 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#else
+#include <strings.h>
+#endif
 
 #include <algorithm>
 #include <cwctype>
@@ -53,6 +57,18 @@ bool ReadHostFile(const fs::path& path, std::vector<uint8_t>& out) {
     if (!f) return false;
     out.assign(std::istreambuf_iterator<char>(f), {});
     return true;
+}
+
+// dir / name as the file system has it. Windows finds a file whatever its case; on Linux a copy's DEFAULT.XBE is
+// looked up among the folder's names when default.xbe is not there as written.
+fs::path InFolder(const fs::path& dir, const char* name) {
+#ifndef _WIN32
+    std::error_code ec;
+    if (!fs::exists(dir / name, ec))
+        for (auto& e : fs::directory_iterator(dir, ec))
+            if (!strcasecmp(e.path().filename().c_str(), name)) return e.path();
+#endif
+    return dir / name;
 }
 
 }  // namespace
@@ -114,7 +130,7 @@ bool FindGame(GameFiles& game) {
 
     std::vector<uint8_t> xbe;
     bool folder = !assets.empty() && (given.empty() || assets == given);
-    if (folder && ReadHostFile(assets / IMAGE_XBE, xbe) && consider(assets, std::move(xbe), nullptr)) return true;
+    if (folder && ReadHostFile(InFolder(assets, IMAGE_XBE), xbe) && consider(assets, std::move(xbe), nullptr)) return true;
     for (const fs::path& iso : isos) {
         auto disc = std::make_unique<kernel::Disc>();
         std::string error;
@@ -143,7 +159,11 @@ bool FindGame(GameFiles& game) {
     std::wstring text = other_name.filename().wstring() +
                         L" is a different release of the game than this build was made from, and will most likely "
                         L"crash.\n\nStart it anyway?";
+#ifdef _WIN32
     if (MessageBoxW(nullptr, text.c_str(), kGame.short_title, MB_ICONWARNING | MB_YESNO | MB_DEFBUTTON2) != IDYES) return false;
+#else
+    if (!MessageBox(Utf8(kGame.short_title), Utf8(text), false, true)) return false;
+#endif
     game = std::move(other);
     kernel::MountDisc(std::move(other_disc));
     return true;
