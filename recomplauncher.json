@@ -814,7 +814,7 @@
     {
       "id": "renderer",
       "label": "Renderer",
-      "help": "What the game draws with. Change it only if the picture is wrong or the game does not start.",
+      "help": "What the game draws with. Change it only if the picture is wrong or the game does not start. On Linux it is always Vulkan.",
       "group": "Advanced",
       "choices": [
         {
